@@ -22,10 +22,21 @@ beforeEach(() => {
   process.env.FAKE_UV_RECORD = record;
 });
 
+/** What the fake uv writes to FAKE_UV_RECORD. */
+interface Recorded {
+  args: string[];
+  cwd: string;
+  env: { PATH: string } & Record<string, string | undefined>;
+}
+
+async function readRecord(): Promise<Recorded> {
+  return JSON.parse(await readFile(record, "utf8")) as Recorded;
+}
+
 /** The temp dir the converter used, from the argv the fake uv recorded. */
 async function recordedTempDir(): Promise<string> {
-  const { args } = JSON.parse(await readFile(record, "utf8"));
-  return path.dirname(args[args.indexOf("-o") + 1]);
+  const { args } = await readRecord();
+  return path.dirname(args[args.indexOf("-o") + 1] ?? "");
 }
 
 async function assertGone(dir: string): Promise<void> {
@@ -48,7 +59,7 @@ test("success: reads markdown and meta, passes the contract argv and env, cleans
   assert.equal(r.meta?.page_count, 3);
   assert.match(r.stderr, /warning: pages with no text layer/);
 
-  const rec = JSON.parse(await readFile(record, "utf8"));
+  const rec = await readRecord();
   const tmp = await recordedTempDir();
   assert.deepEqual(rec.args, [
     "run", "--quiet", "--no-progress", "--with", "rapidocr_onnxruntime", "--script", "/plugin/pdf2md.py",

@@ -93,7 +93,6 @@ export class PdfToMdSettingTab extends PluginSettingTab {
           }),
         );
 
-    new Setting(containerEl).setName("Filing").setHeading();
     text("Resources folder", "Converted PDFs are filed here. Leave blank for “Resources”; “/” is the vault root.", "resourcesFolder", "Resources");
     toggle("Convert new PDFs automatically", "Convert every PDF added to the vault. When off, use the command or the file menu.", "autoConvert");
     toggle("Keep original PDF", "Copy the PDF into the resources folder instead of moving it.", "keepOriginal");

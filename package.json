@@ -1,7 +1,7 @@
 {
   "name": "obsidian-pdf-to-markdown",
   "version": "0.1.0",
-  "description": "Obsidian plugin that converts PDFs added to your vault into Markdown notes (via uv + PyMuPDF) and files the PDF into a resources folder.",
+  "description": "Obsidian plugin that converts PDFs in your vault to Markdown notes locally with PyMuPDF, run through uv, and files the originals in a resources folder.",
   "main": "main.js",
   "type": "module",
   "private": true,
@@ -9,9 +9,11 @@
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
     "typecheck": "tsc -noEmit -skipLibCheck",
+    "lint": "eslint .",
     "test": "node --test \"test/**/*.test.ts\"",
     "test:py": "uv run --with pytest --with \"pymupdf>=2.2,<3\" python -m pytest tests -q",
-    "install-plugin": "npm run build && node scripts/install-plugin.mjs"
+    "install-plugin": "npm run build && node scripts/install-plugin.mjs",
+    "version": "node version-bump.mjs && git add manifest.json versions.json"
   },
   "keywords": [
     "obsidian",
@@ -28,7 +30,10 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "esbuild": "^0.25.12",
+    "eslint": "^10.16.0",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "obsidian": "^1.14.4",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0"
   }
 }

@@ -10,17 +10,25 @@ The converter is a single Python script, `pdf2md.py`. You can also run it on its
 
 ## Requirements
 
-- Obsidian **desktop** (macOS, Windows or Linux). The plugin does not run on mobile.
+- Obsidian **desktop** 1.8.7 or later (macOS, Windows or Linux). The plugin does not run on mobile.
 - **uv**, installed from <https://docs.astral.sh/uv/getting-started/installation/>. uv installs a suitable Python and the converter's dependencies itself, so you don't need to install Python yourself.
 
 ### What this plugin does on your machine
 
-- **Runs an external process.** Each conversion starts `uv run … pdf2md.py`, outside Obsidian's sandbox. The plugin passes arguments as an argv array, never through a shell.
-- **Downloads packages.** The first conversion, or **Check setup**, downloads PyMuPDF and its dependencies (about 90 MB, more with OCR) from PyPI into uv's cache. Later runs work offline.
-- **Keeps your PDFs local.** PDFs are converted on your machine and are never uploaded.
-- **Writes `pdf2md.py` into its plugin folder.** The script is bundled inside `main.js`; on load the plugin writes it to `.obsidian/plugins/pdf-to-markdown/pdf2md.py` if that file is missing or out of date.
+- **Desktop only.** The plugin uses Node.js APIs to start processes, so it is marked `isDesktopOnly` and does not load on mobile.
+- **Needs uv, which you install yourself.** The plugin never installs or updates uv.
+- **Runs an external process.** Each conversion, and **Check setup**, starts `uv run … pdf2md.py`, which runs Python outside Obsidian's sandbox. The plugin passes arguments as an argv array, never through a shell. When **uv path** is blank, the plugin looks for uv in the usual install folders and, if it is not there, runs your login shell once (`$SHELL -lc "command -v uv"`) to find it.
+- **Network use, by uv only.** The plugin itself makes no network requests. The first conversion, or **Check setup**, makes uv download PyMuPDF and its dependencies (about 90 MB) from the Python Package Index (pypi.org and files.pythonhosted.org) into uv's cache. They are needed because PyMuPDF does the conversion. **Enable OCR** adds `rapidocr_onnxruntime` and its dependencies, and **Extra packages** adds whatever you list. If your computer has no Python 3.11 or later, uv also downloads a Python build from GitHub ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)). `pdf2md.py` sets an `exclude-newer` date, so a release of the plugin always resolves the same package versions; they change only when a new plugin release moves that date. Once the packages are cached, conversions work offline.
+- **Keeps your PDFs local.** PDFs are converted on your machine and are never uploaded. There is no telemetry, and no account is needed.
+- **Files outside your vault.** The plugin runs uv from where you installed it, uv keeps its packages and Python in its own cache folder, and each conversion uses a temporary folder in your system's temp directory, which is deleted afterwards. **Script path**, if you set it, can point to a script anywhere on disk.
+- **Writes `pdf2md.py` into its plugin folder.** The community installer only downloads `main.js` and `manifest.json`, so the script is bundled inside `main.js` (it is the `pdf2md.py` in this repository at the release's tag). On load, the plugin writes it to `<vault>/<config folder>/plugins/pdf-to-markdown/pdf2md.py` if that file is missing or differs from the bundled copy. Nothing is downloaded to do this.
+- **Changes files in your vault** only as described under [How it behaves](#how-it-behaves): it moves or copies PDFs into the resources folder, creates notes and, if you turn it on, image folders. It never overwrites a file.
 
 ## Install the plugin
+
+### From the community directory
+
+Once the plugin is listed, open **Settings → Community plugins → Browse**, search for **PDF to Markdown**, install it and enable it. Then open its settings and click **Check setup**.
 
 ### From a release (manual)
 
@@ -43,9 +51,9 @@ npm run install-plugin -- "/path/to/your vault"
 ## Using it
 
 - **Automatically:** add a PDF to the vault by dragging it in, saving it from another app, or syncing it. The plugin waits until the file stops growing, then converts it.
-- **One PDF:** right-click it and choose **Convert to Markdown**, or open it and run the **Convert PDF to Markdown** command.
+- **One PDF:** right-click it and choose **Convert to Markdown**, or open it and run the **PDF to Markdown: Convert current PDF** command.
 - **Several PDFs:** select them in the file explorer, right-click, and choose **Convert N PDFs to Markdown**.
-- **Everything:** run **Convert all PDFs without a note…**. It counts the PDFs that have no note, outside excluded folders, and asks before it starts.
+- **Everything:** run **PDF to Markdown: Convert all PDFs without a note…**. It counts the PDFs that have no note, outside excluded folders, and asks before it starts.
 
 Conversions run one at a time. A notice shows progress and the result.
 
@@ -153,7 +161,7 @@ Only Markdown goes to stdout. Messages go to stderr, and a fatal error is a sing
 - **"PDF is password-protected".** The plugin doesn't ask for passwords. Run the script with `--password`, or remove the password first.
 - **"timed out after 600 s".** Raise **Timeout**. Very large PDFs and OCR take longer.
 - **The first conversion is slow.** It is downloading dependencies. Run **Check setup** once beforehand.
-- **Anything else.** Open the developer console (Ctrl/Cmd+Shift+I) and look for `PDF to Markdown` messages, which include the converter's stderr.
+- **Anything else.** Open the developer console (Ctrl/Cmd+Shift+I) and look for `PDF to Markdown` messages, which include the converter's stderr. Turn on **Verbose** in the console's log levels to see diagnostic messages too.
 
 ## Licensing
 
@@ -171,7 +179,17 @@ npm run typecheck
 npm test             # node --test on test/*.test.ts (Node 22.18+ runs TypeScript directly)
 PDF2MD_E2E=1 npm test   # also runs the real script through uv
 npm run test:py      # pytest suite for pdf2md.py
+npm run lint         # ESLint with eslint-plugin-obsidianmd, the rules the community directory's review runs
 ```
+
+### Releasing
+
+```sh
+npm version patch    # or minor, major, x.y.z: updates package.json, manifest.json and versions.json, commits, tags x.y.z
+git push --follow-tags
+```
+
+Pushing the tag runs `.github/workflows/release.yml`, which checks that the tag equals the `version` in `manifest.json`, runs the tests and the production build, and publishes a GitHub release with `main.js` and `manifest.json` attached, plus a build provenance attestation. Tags have no `v` prefix (`.npmrc` sets `tag-version-prefix=""`). Raise `minAppVersion` in `manifest.json` before running `npm version` if the release needs a newer Obsidian.
 
 Layout:
 

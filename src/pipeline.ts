@@ -1,5 +1,5 @@
 // Orchestrates one PDF: wait for the copy to finish, convert, file the PDF, write the note.
-import { FileSystemAdapter, MarkdownView, Notice, Platform, type TFile, getLinkpath } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, type TFile, getLinkpath, normalizePath } from "obsidian";
 import { ConversionError, type ConverterResult, runConverter } from "./converter.ts";
 import { type Backlink, type OpenNote, chooseEmbedder, linksTo } from "./core/embedder.ts";
 import { buildFrontmatter, buildNoteContent, formatDate } from "./core/note.ts";
@@ -27,6 +27,16 @@ const IGNORE_CREATE_MS = 10_000;
 const LINK_POLL_MS = 5000;
 const LINK_POLL_INTERVAL_MS = 500;
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+/** normalizePath() for a vault folder, keeping the root as "" (normalizePath would turn it into "/"). */
+function vaultFolder(folder: string): string {
+  return folder === "" ? "" : normalizePath(folder);
+}
+
+/** The resources folder from the user's setting, as a normalised vault path. */
+function resourcesFolder(setting: string): string {
+  return vaultFolder(resolveResourcesFolder(setting));
+}
 
 export function isPdf(file: { extension: string }): boolean {
   return file.extension.toLowerCase() === "pdf";
@@ -124,7 +134,7 @@ export class Pipeline {
   private async waitUntilCopied(file: TFile): Promise<boolean> {
     try {
       const { stable } = await waitForStableSize(() => this.app.vault.adapter.stat(file.path), sleep);
-      if (!stable) console.warn(`PDF to Markdown: ${file.path} is still changing; converting anyway`);
+      if (!stable) console.debug(`PDF to Markdown: ${file.path} is still changing; converting anyway`);
     } catch {
       return false; // deleted while being copied
     }
@@ -171,7 +181,7 @@ export class Pipeline {
    * so poll the open editors and the metadata cache for a few seconds. Only PDFs already in the resources folder need this.
    */
   private async waitForEmbedder(pdf: TFile): Promise<TFile | null> {
-    if (!isInFolder(pdf.path, resolveResourcesFolder(this.settings.resourcesFolder))) return null;
+    if (!isInFolder(pdf.path, resourcesFolder(this.settings.resourcesFolder))) return null;
     const ignore = this.convertedNoteFilter(pdf);
     return pollFor(() => this.findEmbedder(pdf, ignore), sleep, {
       intervalMs: LINK_POLL_INTERVAL_MS,
@@ -194,7 +204,7 @@ export class Pipeline {
       maxMs: LINK_POLL_MS,
       cancelled: () => this.abort.signal.aborted,
     });
-    if (!done) console.warn(`PDF to Markdown: ${pending().join(", ")} not saved yet; links to ${pdf.path} there may not be updated`);
+    if (!done) console.debug(`PDF to Markdown: ${pending().join(", ")} not saved yet; links to ${pdf.path} there may not be updated`);
   }
 
   private pathExists(): (path: string) => boolean {
@@ -225,12 +235,12 @@ export class Pipeline {
     if (trigger !== "manual" && this.findExistingNotes(file).length > 0) return "skipped";
 
     const s = this.settings;
-    const resources = resolveResourcesFolder(s.resourcesFolder);
+    const resources = resourcesFolder(s.resourcesFolder);
     const baseName = (f: TFile) => (s.sanitizeFilenames ? sanitizeFilename(f.basename) : f.basename);
 
     let imagesDir: string | undefined;
     if (s.extractImages) {
-      imagesDir = uniquePath(resources, `${baseName(file)}-images`, "", this.pathExists());
+      imagesDir = normalizePath(uniquePath(resources, `${baseName(file)}-images`, "", this.pathExists()));
       await this.ensureFolder(resources);
     }
 
@@ -272,11 +282,11 @@ export class Pipeline {
     if (inResources) {
       // Before any sanitising rename. Long-saved embeds are in the cache; the auto trigger already polled for new ones.
       const found = (embedder && this.stillExists(embedder) ? embedder : null) ?? this.findEmbedder(file, this.convertedNoteFilter(file));
-      noteFolder = found ? parentFolder(found.path) : normalizeFolder(s.notesFolder) || originalParent;
+      noteFolder = found ? parentFolder(found.path) : vaultFolder(normalizeFolder(s.notesFolder)) || originalParent;
     }
     const pdf = await this.filePdf(file, finalBase, resources, inResources);
 
-    const notePath = uniquePath(noteFolder, finalBase, "md", this.pathExists());
+    const notePath = normalizePath(uniquePath(noteFolder, finalBase, "md", this.pathExists()));
     const content = buildNoteContent({
       frontmatter: buildFrontmatter({
         pdfPath: pdf.path,
@@ -312,13 +322,13 @@ export class Pipeline {
       if (inResources) {
         if (finalBase !== file.basename) {
           await this.waitForLinksIndexed(file);
-          await fileManager.renameFile(file, uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists()));
+          await fileManager.renameFile(file, normalizePath(uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists())));
         }
         return file;
       }
       if (!this.settings.keepOriginal) await this.waitForLinksIndexed(file);
       await this.ensureFolder(resources);
-      const target = uniquePath(resources, finalBase, "pdf", this.pathExists());
+      const target = normalizePath(uniquePath(resources, finalBase, "pdf", this.pathExists()));
       if (!this.settings.keepOriginal) {
         await fileManager.renameFile(file, target);
         return file;

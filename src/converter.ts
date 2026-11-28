@@ -172,7 +172,7 @@ export async function runConverter(o: ConverterOptions): Promise<ConverterResult
 async function readMeta(metaPath: string): Promise<Pdf2mdMeta | null> {
   try {
     const parsed: unknown = JSON.parse(await readFile(metaPath, "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as Pdf2mdMeta) : null;
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }

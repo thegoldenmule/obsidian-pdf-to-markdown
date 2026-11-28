@@ -28,14 +28,14 @@ test("script exit codes map to kinds", () => {
     const r = run(code, "Traceback...\npdf2md: error: boom\n");
     assert.equal(r?.kind, kind, `code ${code}`);
     assert.equal(r?.code, code);
-    assert.match(r!.userMessage, message);
+    assert.match(r.userMessage, message);
   }
 });
 
 test("no_text with OCR enabled does not suggest enabling OCR", () => {
   const r = run(5, "pdf2md: error: no text", { ocrEnabled: true });
   assert.equal(r?.kind, "no_text");
-  assert.doesNotMatch(r!.userMessage, /enable OCR/);
+  assert.doesNotMatch(r.userMessage, /enable OCR/);
 });
 
 test("non-zero exit without an error line is a uv failure", () => {

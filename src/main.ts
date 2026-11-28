@@ -36,7 +36,7 @@ export default class PdfToMarkdownPlugin extends Plugin {
 
     this.addCommand({
       id: "convert-active-pdf",
-      name: "Convert PDF to Markdown",
+      name: "Convert current PDF",
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         if (!file || !isPdf(file)) return false;
@@ -116,7 +116,7 @@ export default class PdfToMarkdownPlugin extends Plugin {
   /** The community installer only ships main.js and manifest.json, so the script travels inside main.js. */
   private async materialiseScript(): Promise<void> {
     if (PDF2MD_SOURCE === "") {
-      console.warn("PDF to Markdown: development build without bundled pdf2md.py; using the file in the plugin folder.");
+      console.debug("PDF to Markdown: development build without bundled pdf2md.py; using the file in the plugin folder.");
       return;
     }
     const adapter = this.app.vault.adapter;

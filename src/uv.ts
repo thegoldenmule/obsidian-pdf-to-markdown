@@ -60,9 +60,10 @@ async function isExecutable(file: string): Promise<boolean> {
 function loginShellLookup(): Promise<string> {
   const shell = process.env.SHELL || "/bin/sh";
   return new Promise((resolve, reject) => {
-    execFile(shell, ["-lc", "command -v uv"], { timeout: 5000, encoding: "utf8" }, (error, stdout) =>
-      error ? reject(error) : resolve(stdout),
-    );
+    execFile(shell, ["-lc", "command -v uv"], { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
+      if (error) reject(new Error(error.message));
+      else resolve(stdout);
+    });
   });
 }
 

@@ -2,6 +2,11 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pymupdf>=2.2,<3"]
+#
+# # Resolve only packages published before this date, so a given release of the
+# # plugin always installs the same versions. Bump it deliberately in a release.
+# [tool.uv]
+# exclude-newer = "2026-11-28T00:00:00Z"
 # ///
 """pdf2md: convert a PDF to Markdown with PyMuPDF (pymupdf4llm).
 
