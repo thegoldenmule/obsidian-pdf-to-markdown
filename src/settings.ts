@@ -11,7 +11,7 @@ export interface PdfToMdSettings {
   autoConvert: boolean;
   /** false: move the PDF into the resources folder; true: copy it and leave the original. */
   keepOriginal: boolean;
-  /** Folder for notes of PDFs that are already inside the resources folder. Blank: next to the PDF. */
+  /** Folder for notes of PDFs already inside the resources folder that no note embeds. Blank: next to the PDF. */
   notesFolder: string;
   /** Newline-separated folders ignored by automatic and bulk conversion. */
   excludedFolders: string;
@@ -97,7 +97,11 @@ export class PdfToMdSettingTab extends PluginSettingTab {
     text("Resources folder", "Converted PDFs are filed here. Leave blank for “Resources”; “/” is the vault root.", "resourcesFolder", "Resources");
     toggle("Convert new PDFs automatically", "Convert every PDF added to the vault. When off, use the command or the file menu.", "autoConvert");
     toggle("Keep original PDF", "Copy the PDF into the resources folder instead of moving it.", "keepOriginal");
-    text("Notes folder", "For PDFs already inside the resources folder: where their notes go. Leave blank to put the note next to the PDF.", "notesFolder");
+    text(
+      "Notes folder",
+      "For PDFs already inside the resources folder that no note embeds: where their notes go. A PDF embedded in a note gets its note next to that note. Leave blank to put the note next to the PDF.",
+      "notesFolder",
+    );
     new Setting(containerEl)
       .setName("Excluded folders")
       .setDesc("One folder per line. PDFs in these folders are ignored by automatic and bulk conversion.")

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type FileStat, waitForStableSize } from "../src/core/stable.ts";
+import { type FileStat, pollFor, waitForStableSize } from "../src/core/stable.ts";
 
 function fakes(stats: (FileStat | null)[]) {
   let clock = 0;
@@ -64,4 +64,31 @@ test("gives up after maxMs with a warning result", async () => {
 test("rejects when the file disappears", async () => {
   const f = fakes([{ size: 5, mtime: 1 }, null]);
   await assert.rejects(waitForStableSize(f.stat, f.sleep, { now: f.now }), /disappeared/);
+});
+
+test("pollFor returns the first non-null value", async () => {
+  const f = fakes([]);
+  let calls = 0;
+  const value = await pollFor(() => (++calls === 3 ? "found" : null), f.sleep, { intervalMs: 500, maxMs: 5000, now: f.now });
+  assert.equal(value, "found");
+  assert.equal(calls, 3);
+  assert.deepEqual(f.sleeps, [500, 500]);
+});
+
+test("pollFor gives up after maxMs and checks at least once", async () => {
+  const f = fakes([]);
+  let calls = 0;
+  assert.equal(await pollFor(() => (calls++, null), f.sleep, { intervalMs: 500, maxMs: 5000, now: f.now }), null);
+  assert.equal(calls, 11);
+  calls = 0;
+  assert.equal(await pollFor(() => (calls++, null), f.sleep, { maxMs: 0, now: f.now }), null);
+  assert.equal(calls, 1);
+});
+
+test("pollFor stops when cancelled", async () => {
+  const f = fakes([]);
+  let calls = 0;
+  const value = await pollFor(() => (++calls, null), f.sleep, { now: f.now, cancelled: () => calls >= 2 });
+  assert.equal(value, null);
+  assert.equal(calls, 2);
 });

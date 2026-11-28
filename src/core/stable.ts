@@ -1,4 +1,4 @@
-// Waits for a file that is still being copied into the vault to stop growing.
+// Waiting helpers: for a file that is still being copied into the vault to stop growing, and polling for a condition.
 
 export interface FileStat {
   size: number;
@@ -37,6 +37,30 @@ export async function waitForStableSize(
     prev = s;
     if (s.size > 0 && matching >= stableReads) return { stable: true, size: s.size };
     if (now() - start >= maxMs) return { stable: false, size: s.size };
+    await sleep(intervalMs);
+  }
+}
+
+export interface PollOptions {
+  intervalMs?: number;
+  maxMs?: number;
+  now?: () => number;
+  /** Checked before each attempt; polling stops (returning null) once it returns true. */
+  cancelled?: () => boolean;
+}
+
+/** Calls `check` until it returns a non-null value or `maxMs` elapses (null). It runs at least once. */
+export async function pollFor<T>(
+  check: () => T | null,
+  sleep: (ms: number) => Promise<void>,
+  { intervalMs = 500, maxMs = 5000, now = Date.now, cancelled = () => false }: PollOptions = {},
+): Promise<T | null> {
+  const start = now();
+  for (;;) {
+    if (cancelled()) return null;
+    const value = check();
+    if (value !== null) return value;
+    if (now() - start >= maxMs) return null;
     await sleep(intervalMs);
   }
 }

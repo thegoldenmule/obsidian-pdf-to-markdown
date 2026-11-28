@@ -1,6 +1,7 @@
 // Orchestrates one PDF: wait for the copy to finish, convert, file the PDF, write the note.
-import { FileSystemAdapter, Notice, Platform, type TFile, getLinkpath } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, type TFile, getLinkpath } from "obsidian";
 import { ConversionError, type ConverterResult, runConverter } from "./converter.ts";
+import { type Backlink, type OpenNote, chooseEmbedder, linksTo } from "./core/embedder.ts";
 import { buildFrontmatter, buildNoteContent, formatDate } from "./core/note.ts";
 import {
   isExcluded,
@@ -14,7 +15,7 @@ import {
   splitList,
   uniquePath,
 } from "./core/paths.ts";
-import { waitForStableSize } from "./core/stable.ts";
+import { pollFor, waitForStableSize } from "./core/stable.ts";
 import type PdfToMarkdownPlugin from "./main.ts";
 
 /** auto: vault create event; manual: single-file command/menu; bulk: multi-select or "convert all". */
@@ -22,6 +23,9 @@ export type Trigger = "auto" | "manual" | "bulk";
 export type Outcome = "converted" | "skipped" | "failed";
 
 const IGNORE_CREATE_MS = 10_000;
+/** How long to wait for a dropped PDF's embed to appear in an editor or the metadata cache. */
+const LINK_POLL_MS = 5000;
+const LINK_POLL_INTERVAL_MS = 500;
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 export function isPdf(file: { extension: string }): boolean {
@@ -96,8 +100,12 @@ export class Pipeline {
     }
     this.inFlight.add(file);
     try {
-      if (trigger === "auto" && !(await this.waitUntilCopied(file))) return "skipped";
-      return await this.serial(() => this.process(file, trigger));
+      let embedder: TFile | null = null;
+      if (trigger === "auto") {
+        if (!(await this.waitUntilCopied(file))) return "skipped";
+        embedder = await this.waitForEmbedder(file);
+      }
+      return await this.serial(() => this.process(file, trigger, embedder));
     } finally {
       this.inFlight.delete(file);
     }
@@ -123,6 +131,72 @@ export class Pipeline {
     return !this.abort.signal.aborted && this.stillExists(file);
   }
 
+  /** Markdown notes open in editors, the active one first, with their current (possibly unsaved) text. */
+  private openNotes(): OpenNote[] {
+    const { workspace } = this.app;
+    const views: MarkdownView[] = [];
+    const active = workspace.getActiveViewOfType(MarkdownView);
+    if (active) views.push(active);
+    for (const leaf of workspace.getLeavesOfType("markdown")) {
+      if (leaf.view instanceof MarkdownView && !views.includes(leaf.view)) views.push(leaf.view);
+    }
+    return views.flatMap((view) => (view.file ? [{ path: view.file.path, text: view.getViewData() }] : []));
+  }
+
+  private resolveLink = (linkpath: string, sourcePath: string): string | null =>
+    this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null;
+
+  /**
+   * The note the PDF is embedded in: an open note whose editor text links to it (the active note first),
+   * else the most recently modified note linking to it in the metadata cache. The PDF's own converted notes don't count.
+   */
+  private findEmbedder(pdf: TFile, ignore: (path: string) => boolean): TFile | null {
+    const { metadataCache, vault } = this.app;
+    const backlinks: Backlink[] = [];
+    for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) {
+      if (targets[pdf.path] === undefined) continue;
+      const note = vault.getFileByPath(source);
+      if (note && note.extension === "md") backlinks.push({ path: note.path, mtime: note.stat?.mtime ?? 0 });
+    }
+    const path = chooseEmbedder({ pdfPath: pdf.path, openNotes: this.openNotes(), backlinks, resolve: this.resolveLink, ignore });
+    return path === null ? null : vault.getFileByPath(path);
+  }
+
+  private convertedNoteFilter(pdf: TFile): (path: string) => boolean {
+    return pathSet(this.findExistingNotes(pdf).map((n) => n.path));
+  }
+
+  /**
+   * A PDF dropped onto a note lands in the attachment folder before the editor has saved the embed,
+   * so poll the open editors and the metadata cache for a few seconds. Only PDFs already in the resources folder need this.
+   */
+  private async waitForEmbedder(pdf: TFile): Promise<TFile | null> {
+    if (!isInFolder(pdf.path, resolveResourcesFolder(this.settings.resourcesFolder))) return null;
+    const ignore = this.convertedNoteFilter(pdf);
+    return pollFor(() => this.findEmbedder(pdf, ignore), sleep, {
+      intervalMs: LINK_POLL_INTERVAL_MS,
+      maxMs: LINK_POLL_MS,
+      cancelled: () => this.abort.signal.aborted || !this.stillExists(pdf),
+    });
+  }
+
+  /**
+   * Obsidian updates links on rename from the metadata cache, which misses an embed still unsaved in an editor.
+   * Before renaming, wait briefly until every open note that links to the PDF has been saved and indexed.
+   */
+  private async waitForLinksIndexed(pdf: TFile): Promise<void> {
+    const pending = () =>
+      this.openNotes()
+        .filter((n) => linksTo(n, pdf.path, this.resolveLink) && this.app.metadataCache.resolvedLinks[n.path]?.[pdf.path] === undefined)
+        .map((n) => n.path);
+    const done = await pollFor(() => (pending().length === 0 ? true : null), sleep, {
+      intervalMs: LINK_POLL_INTERVAL_MS,
+      maxMs: LINK_POLL_MS,
+      cancelled: () => this.abort.signal.aborted,
+    });
+    if (!done) console.warn(`PDF to Markdown: ${pending().join(", ")} not saved yet; links to ${pdf.path} there may not be updated`);
+  }
+
   private pathExists(): (path: string) => boolean {
     return pathSet(this.app.vault.getAllLoadedFiles().map((f) => f.path));
   }
@@ -142,7 +216,7 @@ export class Pipeline {
     }
   }
 
-  private async process(file: TFile, trigger: Trigger): Promise<Outcome> {
+  private async process(file: TFile, trigger: Trigger, embedder: TFile | null = null): Promise<Outcome> {
     const adapter = this.app.vault.adapter;
     if (this.abort.signal.aborted || !Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return "skipped";
     if (!this.stillExists(file)) return "skipped";
@@ -194,9 +268,14 @@ export class Pipeline {
     const finalBase = baseName(file);
     const originalParent = parentFolder(file.path);
     const inResources = isInFolder(file.path, resources);
+    let noteFolder = originalParent;
+    if (inResources) {
+      // Before any sanitising rename. Long-saved embeds are in the cache; the auto trigger already polled for new ones.
+      const found = (embedder && this.stillExists(embedder) ? embedder : null) ?? this.findEmbedder(file, this.convertedNoteFilter(file));
+      noteFolder = found ? parentFolder(found.path) : normalizeFolder(s.notesFolder) || originalParent;
+    }
     const pdf = await this.filePdf(file, finalBase, resources, inResources);
 
-    const noteFolder = inResources ? normalizeFolder(s.notesFolder) || parentFolder(pdf.path) : originalParent;
     const notePath = uniquePath(noteFolder, finalBase, "md", this.pathExists());
     const content = buildNoteContent({
       frontmatter: buildFrontmatter({
@@ -232,10 +311,12 @@ export class Pipeline {
     try {
       if (inResources) {
         if (finalBase !== file.basename) {
+          await this.waitForLinksIndexed(file);
           await fileManager.renameFile(file, uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists()));
         }
         return file;
       }
+      if (!this.settings.keepOriginal) await this.waitForLinksIndexed(file);
       await this.ensureFolder(resources);
       const target = uniquePath(resources, finalBase, "pdf", this.pathExists());
       if (!this.settings.keepOriginal) {

@@ -4,7 +4,7 @@ An [Obsidian](https://obsidian.md) plugin that turns PDFs into Markdown notes. D
 
 1. converts it to Markdown with [PyMuPDF](https://pymupdf.readthedocs.io/) (`pymupdf4llm`), run through [uv](https://docs.astral.sh/uv/),
 2. files the PDF into your resources folder (`Resources` by default),
-3. creates a note where you dropped the PDF, with a `source` property and a link back to the PDF.
+3. creates a note where you dropped the PDF, with a `source` property and a link back to the PDF. Drop it on a folder and the note goes in that folder; drop it onto a note and the new note goes next to that note.
 
 The converter is a single Python script, `pdf2md.py`. You can also run it on its own, outside Obsidian.
 
@@ -75,7 +75,7 @@ The `Source:` line uses your vault's link format (wikilink or Markdown, shortest
 | Resources folder | `Resources` | Where PDFs are filed. Blank means `Resources`; `/` means the vault root. Created if missing. |
 | Convert new PDFs automatically | on | Convert PDFs as they are added. When off, convert from the menu or a command. |
 | Keep original PDF | off | Off: move the PDF into the resources folder. On: copy it there and leave the original. |
-| Notes folder | blank | Only for PDFs that are already inside the resources folder: where their notes go. Blank puts the note next to the PDF. |
+| Notes folder | blank | Only for PDFs that are already inside the resources folder and that no note embeds or links to: where their notes go. Blank puts the note next to the PDF. |
 | Excluded folders | blank | One folder per line, including subfolders. Automatic and bulk conversion ignore PDFs here; converting a single PDF from the menu still works. |
 | Sanitize file names | on | In the PDF and note names, replace `# ^ \| \ :` with `-` and `[ ]` with `( )` so links to them work. |
 | Open note after converting | when converted from a command or menu | `Never`, `When converted from a command or menu`, or `Always`. |
@@ -90,8 +90,13 @@ The `Source:` line uses your vault's link format (wikilink or Markdown, shortest
 
 ## How it behaves
 
-- **Moving or copying.** A PDF outside the resources folder is moved there with Obsidian's rename, so links to it, including from other notes, are updated. With **Keep original PDF** on, it is copied instead, and the note links to the copy.
-- **Where notes go.** The note is created in the folder the PDF was dropped into. A PDF that is already in the resources folder isn't moved; its note goes into **Notes folder**, or next to the PDF when that setting is blank. Pasting a PDF into a note usually puts it in your attachment folder. If that is your resources folder, the PDF gets a note next to it there; add the folder to **Excluded folders** if you don't want that.
+- **Moving or copying.** A PDF outside the resources folder is moved there with Obsidian's rename, so links to it, including from other notes, are updated. Before renaming, the plugin waits up to five seconds for open editors that link to the PDF to save, so their links are updated too. Sanitising a PDF's name inside the resources folder works the same way. With **Keep original PDF** on, it is copied instead, and the note links to the copy.
+- **Where notes go.** A PDF dropped onto a folder in the file explorer, or copied there from outside Obsidian, is moved to the resources folder, and its note is created in the folder it was dropped into. A PDF that is already in the resources folder isn't moved. Its note goes into the first of these that applies:
+  1. the folder of the note that embeds or links to the PDF,
+  2. **Notes folder**,
+  3. the PDF's own folder.
+
+  Dragging or pasting a PDF into a note usually saves it to your attachment folder. If that is your resources folder, the PDF stays there and the new note is created next to the note you dropped it into. The embed only reaches the note file when the editor saves it, about two seconds later, so the plugin also reads the text of open editors and waits up to five seconds for the link. When several notes link to the PDF, the active note wins, then other open notes, then the most recently modified note. The PDF's own converted notes don't count. Converting from the menu or in bulk uses the same order, so a PDF embedded in a recipe note gets its note next to that recipe. The plugin never edits the note that embeds the PDF.
 - **Name collisions.** Existing files are never overwritten. The plugin picks `Name 1.pdf`, `Name 2.pdf`, …. Names that differ only in case or Unicode normalisation count as the same name, as they do on macOS and Windows.
 - **Already converted.** A PDF counts as converted when some note's `source` property links to it. Automatic and bulk conversion skip converted PDFs. Converting one from the menu asks whether to open the existing note or convert again.
 - **Failures leave the PDF untouched.** If conversion fails, the PDF stays where it is and no note is created. A notice explains why, and the converter's full output goes to the developer console (Ctrl/Cmd+Shift+I).
@@ -170,7 +175,7 @@ npm run test:py      # pytest suite for pdf2md.py
 
 Layout:
 
-- `src/core/` contains pure logic (paths, note content, uv arguments, exit codes, the copy-finished wait), unit-tested without Obsidian.
+- `src/core/` contains pure logic (paths, note content, uv arguments, exit codes, the copy-finished wait, link parsing and choosing the embedding note), unit-tested without Obsidian.
 - `src/converter.ts` and `src/uv.ts` run processes and import nothing from Obsidian. They are tested against `test/fixtures/fake-uv.mjs`.
 - `src/pipeline.ts`, `src/main.ts`, `src/settings.ts` and `src/modals.ts` are the Obsidian side.
 - `esbuild.config.mjs` inlines `pdf2md.py` into `main.js` through a `virtual:pdf2md` import, because the community installer only downloads `main.js`, `manifest.json` and `styles.css`.
