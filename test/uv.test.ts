@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkSetup, detectUv, resolveUv, uvCandidates } from "../src/uv.ts";
+import { checkSetup, detectUv, resolveUv, runsAsUv, UV_NOT_FOUND, uvCandidates } from "../src/uv.ts";
 
 const FAKE_UV = fileURLToPath(new URL("./fixtures/fake-uv.mjs", import.meta.url));
 
@@ -25,28 +25,56 @@ test("uvCandidates on Windows use USERPROFILE", () => {
   ]);
 });
 
-test("detectUv returns the first existing candidate", async () => {
-  const present = new Set(["/Users/me/.cargo/bin/uv", "/Users/me/.local/bin/uv"]);
-  const found = await detectUv({ home: "/Users/me", platform: "darwin", exists: async (p) => present.has(p) });
-  assert.equal(found, "/Users/me/.local/bin/uv");
-});
-
-test("detectUv falls back to the login shell", async () => {
-  const deps = {
+test("detectUv returns the first candidate that runs, trying them in order", async () => {
+  const working = new Set(["/Users/me/.cargo/bin/uv", "/Users/me/.local/bin/uv"]);
+  const tried: string[] = [];
+  const found = await detectUv({
     home: "/Users/me",
     platform: "darwin",
-    exists: async (p: string) => p === "/nix/store/x/bin/uv",
-    execShell: async () => "some motd\n/nix/store/x/bin/uv\n",
-  };
-  assert.equal(await detectUv(deps), "/nix/store/x/bin/uv");
-  assert.equal(await detectUv({ ...deps, execShell: async () => "uv: not found" }), null);
-  assert.equal(await detectUv({ ...deps, execShell: async () => Promise.reject(new Error("timeout")) }), null);
+    works: async (p) => {
+      tried.push(p);
+      return working.has(p);
+    },
+  });
+  assert.equal(found, "/Users/me/.local/bin/uv");
+  assert.deepEqual(tried, ["/opt/homebrew/bin/uv", "/Users/me/.local/bin/uv"]);
+});
+
+test("detectUv returns null when no candidate runs (no shell or PATH fallback)", async () => {
+  assert.equal(await detectUv({ home: "/Users/me", platform: "darwin", works: async () => false }), null);
+});
+
+test("runsAsUv: true when --version exits 0, false for a missing or failing binary", async () => {
+  const saved = process.env.FAKE_UV_MODE;
+  delete process.env.FAKE_UV_RECORD;
+  try {
+    delete process.env.FAKE_UV_MODE;
+    assert.equal(await runsAsUv(FAKE_UV), true);
+    process.env.FAKE_UV_MODE = "uvfail";
+    assert.equal(await runsAsUv(FAKE_UV), false);
+    assert.equal(await runsAsUv(path.join(tmpdir(), "no-such-dir", "uv")), false);
+  } finally {
+    if (saved === undefined) delete process.env.FAKE_UV_MODE;
+    else process.env.FAKE_UV_MODE = saved;
+  }
+});
+
+test("runsAsUv gives up on a candidate that hangs", async () => {
+  process.env.FAKE_UV_MODE = "sleep";
+  try {
+    const started = Date.now();
+    assert.equal(await runsAsUv(FAKE_UV), false);
+    assert.ok(Date.now() - started < 10_000);
+  } finally {
+    delete process.env.FAKE_UV_MODE;
+  }
 });
 
 test("resolveUv prefers the setting, then detection", async () => {
   assert.equal(await resolveUv(" /custom/uv ", async () => "/detected/uv"), "/custom/uv");
   assert.equal(await resolveUv("", async () => "/detected/uv"), "/detected/uv");
-  await assert.rejects(resolveUv("", async () => null), /uv not found/);
+  await assert.rejects(resolveUv("", async () => null), { message: UV_NOT_FOUND });
+  assert.match(UV_NOT_FOUND, /^uv not found.*Settings → PDF to Markdown → uv path/);
   assert.match(await resolveUv("~/bin/uv", async () => null), /^\/.+\/bin\/uv$/);
 });
 

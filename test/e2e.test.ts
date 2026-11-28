@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ConversionError, runConverter } from "../src/converter.ts";
 import { detectUvOnThisMachine } from "../src/uv.ts";
+import { NodeTempFiles } from "./helpers/node-temp.ts";
 
 const SCRIPT = fileURLToPath(new URL("../pdf2md.py", import.meta.url));
 
@@ -41,14 +42,14 @@ test("real uv + pdf2md.py", { skip: process.env.PDF2MD_E2E !== "1", timeout: 900
   try {
     const pdf = path.join(dir, "My File [x] #1.pdf");
     await writeFile(pdf, makePdf(["Distributed systems overview", "Dynamo is a highly available key-value store."]), "latin1");
-    const r = await runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: pdf, ocr: false, extraWith: [], timeoutMs: 900_000 });
+    const r = await runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: pdf, ocr: false, extraWith: [], timeoutMs: 900_000, temp: new NodeTempFiles(dir) });
     assert.match(r.markdown, /highly available key-value store/);
     assert.equal(r.meta?.page_count, 1);
 
     const notPdf = path.join(dir, "not-a-pdf.pdf");
     await writeFile(notPdf, "hello");
     await assert.rejects(
-      runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: notPdf, ocr: false, extraWith: [], timeoutMs: 900_000 }),
+      runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: notPdf, ocr: false, extraWith: [], timeoutMs: 900_000, temp: new NodeTempFiles(dir) }),
       (e: unknown) => e instanceof ConversionError && e.kind === "unreadable",
     );
   } finally {
@@ -66,7 +67,7 @@ test("real uv with an empty cache: not_set_up, nothing downloaded", { skip: proc
     const pdf = path.join(dir, "doc.pdf");
     await writeFile(pdf, makePdf(["Hello"]), "latin1");
     await assert.rejects(
-      runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: pdf, ocr: false, extraWith: [], timeoutMs: 60_000 }),
+      runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: pdf, ocr: false, extraWith: [], timeoutMs: 60_000, temp: new NodeTempFiles(dir) }),
       (e: unknown) => e instanceof ConversionError && e.kind === "not_set_up" && /Check setup/.test(e.userMessage),
     );
     // Offline uv may create the cache directory, but must not have downloaded any wheels into it.

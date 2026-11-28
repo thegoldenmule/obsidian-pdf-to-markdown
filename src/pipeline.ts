@@ -1,5 +1,5 @@
 // Orchestrates one PDF: wait for the copy to finish, convert, file the PDF, write the note.
-import { FileSystemAdapter, MarkdownView, Notice, Platform, type TFile, getLinkpath, normalizePath } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, type TFile, TFolder, getLinkpath, normalizePath } from "obsidian";
 import { ConversionError, type ConverterResult, runConverter } from "./converter.ts";
 import { type Backlink, type OpenNote, chooseEmbedder, linksTo } from "./core/embedder.ts";
 import { buildFrontmatter, buildNoteContent, formatDate } from "./core/note.ts";
@@ -79,30 +79,49 @@ export class Pipeline {
     void this.convert(file, "auto");
   }
 
-  /** PDFs whose notes point at them through a `source` frontmatter link. */
-  convertedPdfs(): Map<TFile, TFile[]> {
-    const { metadataCache, vault } = this.app;
-    const result = new Map<TFile, TFile[]>();
-    for (const note of vault.getMarkdownFiles()) {
-      for (const link of metadataCache.getFileCache(note)?.frontmatterLinks ?? []) {
-        if (link.key !== "source" && !link.key.startsWith("source.")) continue;
-        const target = metadataCache.getFirstLinkpathDest(getLinkpath(link.link), note.path);
-        if (target && isPdf(target)) result.set(target, [...(result.get(target) ?? []), note]);
-      }
+  /** The PDFs `note`'s `source` frontmatter property links to. */
+  private sourcePdfs(note: TFile): TFile[] {
+    const { metadataCache } = this.app;
+    const pdfs: TFile[] = [];
+    for (const link of metadataCache.getFileCache(note)?.frontmatterLinks ?? []) {
+      if (link.key !== "source" && !link.key.startsWith("source.")) continue;
+      const target = metadataCache.getFirstLinkpathDest(getLinkpath(link.link), note.path);
+      if (target && isPdf(target)) pdfs.push(target);
     }
-    return result;
+    return pdfs;
   }
 
+  /** Markdown notes that link to the PDF at `pdfPath`, from the metadata cache's resolved links. */
+  private linkingNotes(pdfPath: string): TFile[] {
+    const { metadataCache, vault } = this.app;
+    const notes: TFile[] = [];
+    for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) {
+      if (targets[pdfPath] === undefined) continue;
+      const note = vault.getFileByPath(source);
+      if (note && note.extension === "md") notes.push(note);
+    }
+    return notes;
+  }
+
+  /** The notes converted from this PDF: notes linking to it whose `source` property is a link to it. */
   findExistingNotes(pdf: TFile): TFile[] {
-    return this.convertedPdfs().get(pdf) ?? [];
+    return this.linkingNotes(pdf.path).filter((note) => this.sourcePdfs(note).includes(pdf));
   }
 
-  /** PDFs in the vault without a note, outside excluded folders. */
+  /**
+   * PDFs in the vault without a note, outside excluded folders. Lists the vault's files, so it is called only
+   * from the "Convert all PDFs without a note…" command, when the user runs it.
+   */
   unconvertedPdfs(): TFile[] {
-    const converted = this.convertedPdfs();
-    return this.app.vault
-      .getFiles()
-      .filter((f) => isPdf(f) && !converted.has(f) && !isExcluded(f.path, this.settings.excludedFolders));
+    const { metadataCache, vault } = this.app;
+    // One pass over the link graph instead of one per PDF: notes that link to a PDF, and the PDFs their source links name.
+    const converted = new Set<TFile>();
+    for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) {
+      if (!Object.keys(targets).some((target) => target.toLowerCase().endsWith(".pdf"))) continue;
+      const note = vault.getFileByPath(source);
+      if (note && note.extension === "md") for (const pdf of this.sourcePdfs(note)) converted.add(pdf);
+    }
+    return vault.getFiles().filter((f) => isPdf(f) && !converted.has(f) && !isExcluded(f.path, this.settings.excludedFolders));
   }
 
   /** Queue a PDF for conversion. Conversions run one at a time. */
@@ -164,15 +183,9 @@ export class Pipeline {
    * else the most recently modified note linking to it in the metadata cache. The PDF's own converted notes don't count.
    */
   private findEmbedder(pdf: TFile, ignore: (path: string) => boolean): TFile | null {
-    const { metadataCache, vault } = this.app;
-    const backlinks: Backlink[] = [];
-    for (const [source, targets] of Object.entries(metadataCache.resolvedLinks)) {
-      if (targets[pdf.path] === undefined) continue;
-      const note = vault.getFileByPath(source);
-      if (note && note.extension === "md") backlinks.push({ path: note.path, mtime: note.stat?.mtime ?? 0 });
-    }
+    const backlinks: Backlink[] = this.linkingNotes(pdf.path).map((note) => ({ path: note.path, mtime: note.stat?.mtime ?? 0 }));
     const path = chooseEmbedder({ pdfPath: pdf.path, openNotes: this.openNotes(), backlinks, resolve: this.resolveLink, ignore });
-    return path === null ? null : vault.getFileByPath(path);
+    return path === null ? null : this.app.vault.getFileByPath(path);
   }
 
   private convertedNoteFilter(pdf: TFile): (path: string) => boolean {
@@ -210,8 +223,18 @@ export class Pipeline {
     if (!done) console.debug(`PDF to Markdown: ${pending().join(", ")} not saved yet; links to ${pdf.path} there may not be updated`);
   }
 
-  private pathExists(): (path: string) => boolean {
-    return pathSet(this.app.vault.getAllLoadedFiles().map((f) => f.path));
+  /**
+   * An `exists` predicate for collision checks on new names in `folder`: the folder's own children, found
+   * segment by segment ignoring case and normalisation, as the file system does on macOS and Windows.
+   */
+  private pathExists(folder: string): (path: string) => boolean {
+    let current: TFolder | null = this.app.vault.getRoot();
+    for (const segment of folder === "" ? [] : folder.split("/")) {
+      const key = pathKey(segment);
+      current = current.children.find((c): c is TFolder => c instanceof TFolder && pathKey(c.name) === key) ?? null;
+      if (!current) return () => false;
+    }
+    return pathSet(current.children.map((c) => c.path));
   }
 
   private async ensureFolder(folder: string): Promise<void> {
@@ -231,7 +254,8 @@ export class Pipeline {
 
   private async process(file: TFile, trigger: Trigger, embedder: TFile | null = null): Promise<Outcome> {
     const adapter = this.app.vault.adapter;
-    if (this.abort.signal.aborted || !Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return "skipped";
+    const temp = this.plugin.tempFiles;
+    if (this.abort.signal.aborted || !Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter) || !temp) return "skipped";
     if (!this.stillExists(file)) return "skipped";
     // Manual conversions ask about existing notes before queueing; everything else skips them
     // (also covers a sync client delivering the PDF and its note together).
@@ -243,7 +267,7 @@ export class Pipeline {
 
     let imagesDir: string | undefined;
     if (s.extractImages) {
-      imagesDir = normalizePath(uniquePath(resources, `${baseName(file)}-images`, "", this.pathExists()));
+      imagesDir = normalizePath(uniquePath(resources, `${baseName(file)}-images`, "", this.pathExists(resources)));
       await this.ensureFolder(resources);
     }
 
@@ -260,6 +284,7 @@ export class Pipeline {
         extraWith: splitList(s.extraUvWith),
         timeoutMs: s.timeoutSeconds * 1000,
         signal: this.abort.signal,
+        temp,
       });
     } catch (e) {
       if (e instanceof ConversionError && e.kind === "aborted") return "failed";
@@ -299,7 +324,7 @@ export class Pipeline {
     }
     const pdf = await this.filePdf(file, finalBase, resources, inResources);
 
-    const notePath = normalizePath(uniquePath(noteFolder, finalBase, "md", this.pathExists()));
+    const notePath = normalizePath(uniquePath(noteFolder, finalBase, "md", this.pathExists(noteFolder)));
     const content = buildNoteContent({
       frontmatter: buildFrontmatter({
         pdfPath: pdf.path,
@@ -335,13 +360,13 @@ export class Pipeline {
       if (inResources) {
         if (finalBase !== file.basename) {
           await this.waitForLinksIndexed(file);
-          await fileManager.renameFile(file, normalizePath(uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists())));
+          await fileManager.renameFile(file, normalizePath(uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists(parentFolder(file.path)))));
         }
         return file;
       }
       if (!this.settings.keepOriginal) await this.waitForLinksIndexed(file);
       await this.ensureFolder(resources);
-      const target = normalizePath(uniquePath(resources, finalBase, "pdf", this.pathExists()));
+      const target = normalizePath(uniquePath(resources, finalBase, "pdf", this.pathExists(resources)));
       if (!this.settings.keepOriginal) {
         await fileManager.renameFile(file, target);
         return file;

@@ -6,11 +6,14 @@ import { SETUP_HINT } from "./core/result.ts";
 import { askExistingNote, confirm } from "./modals.ts";
 import { type Outcome, Pipeline, isPdf } from "./pipeline.ts";
 import { BASE_DOWNLOAD_MB, DEFAULT_SETTINGS, type PdfToMdSettings, PdfToMdSettingTab } from "./settings.ts";
+import { AdapterTempFiles } from "./tempfiles.ts";
 import { detectUvOnThisMachine, resolveUv } from "./uv.ts";
 
 export default class PdfToMarkdownPlugin extends Plugin {
   settings: PdfToMdSettings = { ...DEFAULT_SETTINGS };
   private pipeline: Pipeline | null = null;
+  /** The converter's per-run temp folders, in <plugin folder>/.tmp. Set on desktop only. */
+  tempFiles: AdapterTempFiles | null = null;
   private detectedUv: string | null = null;
   /** Whether a "not set up" notice was shown since load (or since Check setup last succeeded). */
   private setupNoticeShownThisSession = false;
@@ -19,11 +22,14 @@ export default class PdfToMarkdownPlugin extends Plugin {
     await this.loadSettings();
     this.addSettingTab(new PdfToMdSettingTab(this.app, this));
 
-    if (!Platform.isDesktopApp || !(this.app.vault.adapter instanceof FileSystemAdapter)) {
+    const adapter = this.app.vault.adapter;
+    if (!Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) {
       new Notice("PDF to Markdown only works in the desktop app.");
       return;
     }
     await this.materialiseScript();
+    this.tempFiles = new AdapterTempFiles(adapter, this.pluginDir());
+    await this.tempFiles.removeStale();
 
     const pipeline = new Pipeline(this);
     this.pipeline = pipeline;
@@ -186,6 +192,7 @@ export default class PdfToMarkdownPlugin extends Plugin {
     await this.pipeline.convert(file, "manual");
   }
 
+  /** The "Convert all PDFs without a note…" command: the only place the plugin lists the vault's files. */
   private async convertAll(): Promise<void> {
     if (!this.pipeline) return;
     const pdfs = this.pipeline.unconvertedPdfs();

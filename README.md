@@ -15,9 +15,10 @@ The converter is a single Python script, `pdf2md.py`. You can also run it on its
 
 ### What this plugin does on your machine
 
-- **Desktop only.** The plugin uses Node.js APIs to start processes, so it is marked `isDesktopOnly` and does not load on mobile.
+- **Desktop only.** The plugin uses Node.js's `child_process` to start uv, so it is marked `isDesktopOnly` and does not load on mobile.
 - **Needs uv, which you install yourself.** The plugin never installs or updates uv.
-- **Runs an external process.** Each conversion, and **Check setup**, starts `uv run … pdf2md.py`, which runs Python outside Obsidian's sandbox. The plugin passes arguments as an argv array, never through a shell. When **uv path** is blank, the plugin looks for uv in the usual install folders and, if it is not there, runs your login shell once (`$SHELL -lc "command -v uv"`) to find it.
+- **Runs uv and Python with `child_process.execFile`, never through a shell.** The converter is PyMuPDF, a Python library, and there is no way to run Python inside Obsidian, so each conversion, and **Check setup**, starts `uv run … pdf2md.py` as a separate process, and that Python runs outside Obsidian's sandbox. The plugin starts it with Node.js's `child_process.execFile`, passing the PDF's path and every other argument as an argv array; it never starts a shell (no `exec`, no `shell: true`, no login shell), so file names cannot be interpreted as commands. The only other process it starts is `uv --version`, to find uv: when **uv path** is blank, it tries the usual install folders one by one (`/opt/homebrew/bin/uv`, `~/.local/bin/uv`, `/usr/local/bin/uv`, `~/.cargo/bin/uv`, `/usr/bin/uv`; on Windows `%USERPROFILE%\.local\bin\uv.exe` and `%USERPROFILE%\.cargo\bin\uv.exe`) and uses the first that answers within 3 seconds. It does not search your `PATH` or ask your shell; if uv is somewhere else, enter its path under **uv path**.
+- **No direct file-system access.** The plugin does not use Node.js's `fs` module. It reads and writes files only through Obsidian's vault API (`app.vault`, `app.fileManager` and `app.vault.adapter`).
 - **Downloads only when you click Check setup.** The plugin itself makes no network requests, and it never lets uv download anything on its own. Conversions (automatic, from the menu, or in bulk) run `uv run --offline --no-python-downloads` with `UV_OFFLINE=1` and `UV_PYTHON_DOWNLOADS=never`, so they only use what is already in uv's cache; if something is missing they stop with "Dependencies aren't installed yet" and leave the PDF alone. The one command that downloads is the button under **Settings → PDF to Markdown → Check setup**: it runs the same `uv run … pdf2md.py --version` without the offline flags, and uv downloads into its cache:
   - PyMuPDF and its dependencies, about 100 MB (95–115 MB depending on platform), from the Python Package Index (pypi.org and files.pythonhosted.org). They are needed because PyMuPDF does the conversion.
   - With **Enable OCR** on, `rapidocr_onnxruntime` and its dependencies, up to about 100 MB more (mostly opencv-python).
@@ -26,7 +27,9 @@ The converter is a single Python script, `pdf2md.py`. You can also run it on its
 
   `pdf2md.py` sets an `exclude-newer` date, so a release of the plugin always resolves the same package versions; they change only when a new plugin release moves that date, and then only after you click **Check setup** again.
 - **Keeps your PDFs local.** PDFs are converted on your machine and are never uploaded. There is no telemetry, and no account is needed.
-- **Files outside your vault.** The plugin runs uv from where you installed it, uv keeps its packages and Python in its own cache folder, and each conversion uses a temporary folder in your system's temp directory, which is deleted afterwards. **Script path**, if you set it, can point to a script anywhere on disk.
+- **Temporary files stay in the plugin folder.** The converter writes its output (`out.md`, `meta.json`) into a folder of its own for each conversion, `<vault>/<config folder>/plugins/pdf-to-markdown/.tmp/<random>/`, which the plugin creates, reads and deletes through the vault adapter. If Obsidian quits during a conversion, the leftover `.tmp` folder is deleted the next time the plugin loads.
+- **Files outside your vault.** The plugin runs uv from where you installed it, and uv keeps its packages and Python in its own cache folder. uv runs with your system's temp directory as its working directory, and Python reads the PDF and writes images only at the vault paths the plugin passes it. **Script path**, if you set it, can point to a script anywhere on disk.
+- **Lists the vault's files only when you ask it to convert everything.** To tell whether a PDF already has a note, the plugin looks up the notes that link to that PDF in Obsidian's metadata cache (`metadataCache.resolvedLinks`) and checks their `source` property; to pick a free file name, it looks at the target folder only. The one feature that lists every file in the vault (`vault.getFiles()`) is the **Convert all PDFs without a note…** command, which needs the list of PDFs; it runs only when you run that command, never on load or on file events.
 - **Writes `pdf2md.py` into its plugin folder.** The community installer only downloads `main.js` and `manifest.json`, so the script is bundled inside `main.js` (it is the `pdf2md.py` in this repository at the release's tag). On load, the plugin writes it to `<vault>/<config folder>/plugins/pdf-to-markdown/pdf2md.py` if that file is missing or differs from the bundled copy. Nothing is downloaded to do this.
 - **Changes files in your vault** only as described under [How it behaves](#how-it-behaves): it moves or copies PDFs into the resources folder, creates notes and, if you turn it on, image folders. It never overwrites a file.
 
@@ -100,7 +103,7 @@ The `Source:` line uses your vault's link format (wikilink or Markdown, shortest
 | Open note after converting | when converted from a command or menu | `Never`, `When converted from a command or menu`, or `Always`. |
 | Tags | blank | Comma-separated tags for new notes, for example `pdf, reading`. |
 | Extract images | off | Save images to `<resources>/<name>-images/` and embed them in the note as `![[…]]`. |
-| uv path | blank (autodetect) | Path to `uv`. Leave blank to look in `/opt/homebrew/bin`, `~/.local/bin`, `/usr/local/bin`, `~/.cargo/bin`, `/usr/bin` (on Windows, `%USERPROFILE%\.local\bin` and `%USERPROFILE%\.cargo\bin`), and then ask your login shell. **Detect** shows what was found. |
+| uv path | blank (autodetect) | Path to `uv`. Leave blank to try `/opt/homebrew/bin`, `~/.local/bin`, `/usr/local/bin`, `~/.cargo/bin`, `/usr/bin` (on Windows, `%USERPROFILE%\.local\bin` and `%USERPROFILE%\.cargo\bin`) in that order. If uv is anywhere else, enter its full path here. **Detect** shows what was found. |
 | Script path | blank (bundled) | Use a different `pdf2md.py`. |
 | Enable OCR | off | Recognise text in scanned PDFs by adding `--with rapidocr_onnxruntime`. It needs up to about 100 MB more, so run **Check setup** again after turning it on. Conversion is slower. |
 | Extra packages | blank | Comma-separated packages passed to `uv run --with`. Run **Check setup** again after changing this. |
@@ -167,7 +170,7 @@ Only Markdown goes to stdout. Messages go to stderr, and a fatal error is a sing
 
 ## Troubleshooting
 
-- **"uv not found — set path in settings".** Obsidian started from the Dock or Start menu doesn't see your shell's `PATH`. Run `which uv` (or `where uv` on Windows) in a terminal and paste the result into **uv path**.
+- **"uv not found in the usual install folders. If uv is installed somewhere else, enter its full path under Settings → PDF to Markdown → uv path."** The plugin only looks in the folders listed under **uv path** in [Settings](#settings); it doesn't search your `PATH`. Run `which uv` (or `where uv` on Windows) in a terminal and paste the result into **uv path**.
 - **"Dependencies aren't installed yet. Open Settings → PDF to Markdown → Check setup."** Conversions run offline and uv's cache doesn't have PyMuPDF (or the version this plugin release needs). Click **Download dependencies** under **Check setup**. This also happens after you update uv, change **Script path**, or clear uv's cache (`uv cache clean`).
 - **"OCR packages aren't installed yet" / "Extra packages aren't installed yet".** You turned on **Enable OCR** or changed **Extra packages** after running Check setup. Run it again. If an extra package doesn't exist, Check setup shows uv's error.
 - **"uv has no Python 3.11 or later to run the converter yet".** Run **Check setup**; uv downloads a Python build. If you'd rather use your own, install Python 3.11 or later.
@@ -209,6 +212,7 @@ Pushing the tag runs `.github/workflows/release.yml`, which checks that the tag 
 Layout:
 
 - `src/core/` contains pure logic (paths, note content, uv arguments, exit codes, the copy-finished wait, link parsing and choosing the embedding note), unit-tested without Obsidian.
-- `src/converter.ts` and `src/uv.ts` run processes and import nothing from Obsidian. They are tested against `test/fixtures/fake-uv.mjs`.
-- `src/pipeline.ts`, `src/main.ts`, `src/settings.ts` and `src/modals.ts` are the Obsidian side.
+- `src/converter.ts` and `src/uv.ts` run processes and import nothing from Obsidian, nor `fs`: the converter's temp files go through an injected `TempFiles`. They are tested against `test/fixtures/fake-uv.mjs`, with a node `fs` `TempFiles` that exists only in the tests (`test/helpers/node-temp.ts`).
+- `src/pipeline.ts`, `src/main.ts`, `src/settings.ts`, `src/modals.ts` and `src/tempfiles.ts` (the vault-adapter `TempFiles`) are the Obsidian side.
+- `src/settings.ts` declares the settings once. Obsidian 1.13 and later render them from `getSettingDefinitions()`, which also makes them findable in settings search; older versions call `display()`, which renders the same definitions.
 - `esbuild.config.mjs` inlines `pdf2md.py` into `main.js` through a `virtual:pdf2md` import, because the community installer only downloads `main.js`, `manifest.json` and `styles.css`.

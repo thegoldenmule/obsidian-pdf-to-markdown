@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ConversionError, runConverter } from "../src/converter.ts";
+import { NodeTempFiles } from "./helpers/node-temp.ts";
 
 const FAKE_UV = fileURLToPath(new URL("./fixtures/fake-uv.mjs", import.meta.url));
 let scratch: string;
@@ -50,11 +51,13 @@ const options = (extra: Partial<Parameters<typeof runConverter>[0]> = {}) => ({
   ocr: false,
   extraWith: [],
   timeoutMs: 10_000,
+  temp: new NodeTempFiles(scratch),
   ...extra,
 });
 
 test("success: reads markdown and meta, passes the contract argv and env, cleans up", async () => {
-  const r = await runConverter(options({ ocr: true, imagesDirAbs: "/vault/Resources/X-images", imageLinkPrefix: "Resources/X-images" }));
+  const temp = new NodeTempFiles(scratch);
+  const r = await runConverter(options({ temp,  ocr: true, imagesDirAbs: "/vault/Resources/X-images", imageLinkPrefix: "Resources/X-images" }));
   assert.equal(r.markdown, "# Fake\n\nConverted text.\n");
   assert.equal(r.meta?.page_count, 3);
   assert.match(r.stderr, /warning: pages with no text layer/);
@@ -67,8 +70,9 @@ test("success: reads markdown and meta, passes the contract argv and env, cleans
     "--no-frontmatter", "--images-dir", "/vault/Resources/X-images", "--image-link-prefix", "Resources/X-images",
     "--image-link-style", "wikilink",
   ]);
-  assert.equal(path.basename(rec.cwd), path.basename(tmp));
-  assert.ok(path.basename(tmp).startsWith("pdf2md-"));
+  assert.deepEqual(temp.created, [tmp]);
+  // uv runs in the system temp folder, as Check setup does, not in the per-run folder.
+  assert.equal(await realpath(rec.cwd), await realpath(tmpdir()));
   assert.equal(rec.env.PATH.split(path.delimiter)[0], path.dirname(FAKE_UV));
   assert.equal(rec.env.PYMUPDF_MESSAGE, "fd:2");
   assert.equal(rec.env.NO_COLOR, "1");

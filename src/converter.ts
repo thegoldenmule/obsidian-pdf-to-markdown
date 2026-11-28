@@ -1,6 +1,6 @@
-// Runs pdf2md.py through uv, offline, in a temp directory. No obsidian import, so it is node-testable.
+// Runs pdf2md.py through uv, offline. No obsidian import and no file-system access of its own, so it is
+// node-testable: the temp files go through an injected TempFiles (the vault adapter in the plugin, node fs in tests).
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildConverterEnv, buildUvArgs } from "./core/args.ts";
@@ -23,6 +23,22 @@ export interface Pdf2mdMeta {
   warnings?: string[];
 }
 
+/** A folder for one conversion's out.md and meta.json. */
+export interface TempDir {
+  /** Absolute path of a file in the folder, for the script's argv. */
+  absPath(name: string): string;
+  /** Text of a file in the folder; rejects when the file is missing. */
+  read(name: string): Promise<string>;
+  /** Deletes the folder and everything in it. Never rejects. */
+  remove(): Promise<void>;
+}
+
+/** Creates the per-run temp folders. */
+export interface TempFiles {
+  /** Creates a new, empty folder. */
+  create(): Promise<TempDir>;
+}
+
 export interface ConverterOptions {
   uvPath: string;
   scriptPath: string;
@@ -33,6 +49,7 @@ export interface ConverterOptions {
   extraWith: string[];
   timeoutMs: number;
   signal?: AbortSignal;
+  temp: TempFiles;
 }
 
 export interface ConverterResult {
@@ -124,23 +141,29 @@ export function converterEnv(uvPath: string, offline: boolean): Record<string, s
   return buildConverterEnv(process.env, path.dirname(uvPath), path.delimiter, offline);
 }
 
+/**
+ * The working directory for uv. The same for conversions and Check setup, so uv discovers the same
+ * configuration (uv.toml in the working directory's parents) for both, and none from the vault.
+ */
+export function uvWorkingDir(): string {
+  return tmpdir();
+}
+
 export async function runConverter(o: ConverterOptions): Promise<ConverterResult> {
-  const dir = await mkdtemp(path.join(tmpdir(), "pdf2md-"));
+  const dir = await o.temp.create();
   try {
-    const outPath = path.join(dir, "out.md");
-    const metaPath = path.join(dir, "meta.json");
     const args = buildUvArgs({
       scriptPath: o.scriptPath,
       pdfAbsPath: o.pdfAbsPath,
-      outPath,
-      metaPath,
+      outPath: dir.absPath("out.md"),
+      metaPath: dir.absPath("meta.json"),
       ocr: o.ocr,
       extraWith: o.extraWith,
       imagesDirAbs: o.imagesDirAbs,
       imageLinkPrefix: o.imageLinkPrefix,
     });
     const r = await runProcess(o.uvPath, args, {
-      cwd: dir,
+      cwd: uvWorkingDir(),
       env: converterEnv(o.uvPath, true),
       timeoutMs: o.timeoutMs,
       signal: o.signal,
@@ -160,19 +183,19 @@ export async function runConverter(o: ConverterOptions): Promise<ConverterResult
 
     let markdown: string;
     try {
-      markdown = await readFile(outPath, "utf8");
+      markdown = await dir.read("out.md");
     } catch {
       throw new ConversionError("output", r.code, "converter exited successfully but wrote no output", r.stderr);
     }
-    return { markdown, meta: await readMeta(metaPath), stderr: r.stderr };
+    return { markdown, meta: await readMeta(dir), stderr: r.stderr };
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await dir.remove();
   }
 }
 
-async function readMeta(metaPath: string): Promise<Pdf2mdMeta | null> {
+async function readMeta(dir: TempDir): Promise<Pdf2mdMeta | null> {
   try {
-    const parsed: unknown = JSON.parse(await readFile(metaPath, "utf8"));
+    const parsed: unknown = JSON.parse(await dir.read("meta.json"));
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;

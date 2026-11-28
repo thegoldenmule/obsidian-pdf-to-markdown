@@ -1,12 +1,16 @@
-// Locating uv and checking that the converter environment works. No obsidian import.
-import { execFile } from "node:child_process";
-import { access, constants } from "node:fs/promises";
+// Locating uv and checking that the converter environment works. No obsidian import, no file-system access.
 import os from "node:os";
 import path from "node:path";
 import { buildVersionArgs } from "./core/args.ts";
 import { expandHome } from "./core/paths.ts";
 import { lastPdf2mdError } from "./core/result.ts";
-import { converterEnv, runProcess } from "./converter.ts";
+import { converterEnv, runProcess, uvWorkingDir } from "./converter.ts";
+
+/** How long `uv --version` may take before a candidate counts as not working. */
+const PROBE_TIMEOUT_MS = 3000;
+
+export const UV_NOT_FOUND =
+  "uv not found in the usual install folders. If uv is installed somewhere else, enter its full path under Settings → PDF to Markdown → uv path.";
 
 /** Well-known uv install locations, most likely first. */
 export function uvCandidates(home: string, platform: string, env: Record<string, string | undefined> = {}): string[] {
@@ -28,53 +32,26 @@ export interface DetectDeps {
   home: string;
   platform: string;
   env?: Record<string, string | undefined>;
-  exists: (file: string) => Promise<boolean>;
-  /** Asks the user's login shell for `command -v uv`; returns its stdout. */
-  execShell?: () => Promise<string>;
+  /** Whether `file` runs as uv (in the plugin: `file --version` exits 0). */
+  works: (file: string) => Promise<boolean>;
 }
 
+/** The first candidate that runs. There is no shell or PATH lookup: elsewhere, the user sets uv path. */
 export async function detectUv(deps: DetectDeps): Promise<string | null> {
   for (const candidate of uvCandidates(deps.home, deps.platform, deps.env)) {
-    if (await deps.exists(candidate)) return candidate;
-  }
-  if (deps.execShell && deps.platform !== "win32") {
-    try {
-      const found = (await deps.execShell()).trim().split(/\r?\n/).pop()?.trim() ?? "";
-      if (found.startsWith("/") && (await deps.exists(found))) return found;
-    } catch {
-      // No login shell or uv not on its PATH either.
-    }
+    if (await deps.works(candidate)) return candidate;
   }
   return null;
 }
 
-async function isExecutable(file: string): Promise<boolean> {
-  try {
-    await access(file, process.platform === "win32" ? constants.F_OK : constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function loginShellLookup(): Promise<string> {
-  const shell = process.env.SHELL || "/bin/sh";
-  return new Promise((resolve, reject) => {
-    execFile(shell, ["-lc", "command -v uv"], { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
-      if (error) reject(new Error(error.message));
-      else resolve(stdout);
-    });
-  });
+/** Runs `file --version` (execFile, no shell) with a short timeout. */
+export async function runsAsUv(file: string): Promise<boolean> {
+  const r = await runProcess(file, ["--version"], { cwd: uvWorkingDir(), timeoutMs: PROBE_TIMEOUT_MS });
+  return r.spawnError === null && r.code === 0;
 }
 
 export function detectUvOnThisMachine(): Promise<string | null> {
-  return detectUv({
-    home: os.homedir(),
-    platform: process.platform,
-    env: process.env,
-    exists: isExecutable,
-    execShell: loginShellLookup,
-  });
+  return detectUv({ home: os.homedir(), platform: process.platform, env: process.env, works: runsAsUv });
 }
 
 /** The configured uv path (with ~ expanded), else the detected one. */
@@ -82,7 +59,7 @@ export async function resolveUv(setting: string, detect: () => Promise<string | 
   const configured = setting.trim();
   if (configured !== "") return expandHome(configured, os.homedir());
   const detected = await detect();
-  if (!detected) throw new Error("uv not found — set path in settings");
+  if (!detected) throw new Error(UV_NOT_FOUND);
   return detected;
 }
 
@@ -101,7 +78,7 @@ export interface CheckSetupOptions {
  */
 export async function checkSetup(o: CheckSetupOptions): Promise<string> {
   const r = await runProcess(o.uvPath, buildVersionArgs(o), {
-    cwd: os.tmpdir(),
+    cwd: uvWorkingDir(),
     env: converterEnv(o.uvPath, false),
     timeoutMs: o.timeoutMs,
   });
