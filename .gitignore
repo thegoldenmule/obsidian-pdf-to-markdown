@@ -1,0 +1,9 @@
+node_modules/
+main.js
+*.js.map
+data.json
+.DS_Store
+__pycache__/
+.pytest_cache/
+.venv/
+.ruff_cache/

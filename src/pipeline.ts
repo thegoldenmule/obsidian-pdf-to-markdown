@@ -1,0 +1,255 @@
+// Orchestrates one PDF: wait for the copy to finish, convert, file the PDF, write the note.
+import { FileSystemAdapter, Notice, Platform, type TFile, getLinkpath } from "obsidian";
+import { ConversionError, type ConverterResult, runConverter } from "./converter.ts";
+import { buildFrontmatter, buildNoteContent, formatDate } from "./core/note.ts";
+import {
+  isExcluded,
+  isInFolder,
+  normalizeFolder,
+  parentFolder,
+  pathKey,
+  pathSet,
+  resolveResourcesFolder,
+  sanitizeFilename,
+  splitList,
+  uniquePath,
+} from "./core/paths.ts";
+import { waitForStableSize } from "./core/stable.ts";
+import type PdfToMarkdownPlugin from "./main.ts";
+
+/** auto: vault create event; manual: single-file command/menu; bulk: multi-select or "convert all". */
+export type Trigger = "auto" | "manual" | "bulk";
+export type Outcome = "converted" | "skipped" | "failed";
+
+const IGNORE_CREATE_MS = 10_000;
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+export function isPdf(file: { extension: string }): boolean {
+  return file.extension.toLowerCase() === "pdf";
+}
+
+export class Pipeline {
+  private readonly plugin: PdfToMarkdownPlugin;
+  private readonly abort = new AbortController();
+  private tail: Promise<unknown> = Promise.resolve();
+  private readonly inFlight = new Set<TFile>();
+  /** Path keys of PDFs we are copying ourselves (keep-original mode); their create events are ignored. */
+  private readonly ignoreCreate = new Set<string>();
+
+  constructor(plugin: PdfToMarkdownPlugin) {
+    this.plugin = plugin;
+  }
+
+  private get app() {
+    return this.plugin.app;
+  }
+
+  private get settings() {
+    return this.plugin.settings;
+  }
+
+  dispose(): void {
+    this.abort.abort();
+    this.ignoreCreate.clear();
+  }
+
+  /** Handler for vault "create" events. */
+  onCreate(file: TFile): void {
+    if (!isPdf(file)) return;
+    const key = pathKey(file.path);
+    if (this.ignoreCreate.delete(key)) return;
+    if (!this.settings.autoConvert || isExcluded(file.path, this.settings.excludedFolders)) return;
+    void this.convert(file, "auto");
+  }
+
+  /** PDFs whose notes point at them through a `source` frontmatter link. */
+  convertedPdfs(): Map<TFile, TFile[]> {
+    const { metadataCache, vault } = this.app;
+    const result = new Map<TFile, TFile[]>();
+    for (const note of vault.getMarkdownFiles()) {
+      for (const link of metadataCache.getFileCache(note)?.frontmatterLinks ?? []) {
+        if (link.key !== "source" && !link.key.startsWith("source.")) continue;
+        const target = metadataCache.getFirstLinkpathDest(getLinkpath(link.link), note.path);
+        if (target && isPdf(target)) result.set(target, [...(result.get(target) ?? []), note]);
+      }
+    }
+    return result;
+  }
+
+  findExistingNotes(pdf: TFile): TFile[] {
+    return this.convertedPdfs().get(pdf) ?? [];
+  }
+
+  /** PDFs in the vault without a note, outside excluded folders. */
+  unconvertedPdfs(): TFile[] {
+    const converted = this.convertedPdfs();
+    return this.app.vault
+      .getFiles()
+      .filter((f) => isPdf(f) && !converted.has(f) && !isExcluded(f.path, this.settings.excludedFolders));
+  }
+
+  /** Queue a PDF for conversion. Conversions run one at a time. */
+  async convert(file: TFile, trigger: Trigger): Promise<Outcome> {
+    if (this.inFlight.has(file)) {
+      if (trigger === "manual") new Notice(`${file.name} is already being converted.`);
+      return "skipped";
+    }
+    this.inFlight.add(file);
+    try {
+      if (trigger === "auto" && !(await this.waitUntilCopied(file))) return "skipped";
+      return await this.serial(() => this.process(file, trigger));
+    } finally {
+      this.inFlight.delete(file);
+    }
+  }
+
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(task);
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+
+  private stillExists(file: TFile): boolean {
+    return this.app.vault.getFileByPath(file.path) === file;
+  }
+
+  private async waitUntilCopied(file: TFile): Promise<boolean> {
+    try {
+      const { stable } = await waitForStableSize(() => this.app.vault.adapter.stat(file.path), sleep);
+      if (!stable) console.warn(`PDF to Markdown: ${file.path} is still changing; converting anyway`);
+    } catch {
+      return false; // deleted while being copied
+    }
+    return !this.abort.signal.aborted && this.stillExists(file);
+  }
+
+  private pathExists(): (path: string) => boolean {
+    return pathSet(this.app.vault.getAllLoadedFiles().map((f) => f.path));
+  }
+
+  private async ensureFolder(folder: string): Promise<void> {
+    if (folder === "") return;
+    const segments = folder.split("/");
+    for (let i = 1; i <= segments.length; i++) {
+      const path = segments.slice(0, i).join("/");
+      if (this.app.vault.getAbstractFileByPath(path)) continue;
+      try {
+        await this.app.vault.createFolder(path);
+      } catch (e) {
+        // Exists on disk under another case, or was just created by someone else.
+        if (!(await this.app.vault.adapter.exists(path))) throw e;
+      }
+    }
+  }
+
+  private async process(file: TFile, trigger: Trigger): Promise<Outcome> {
+    const adapter = this.app.vault.adapter;
+    if (this.abort.signal.aborted || !Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return "skipped";
+    if (!this.stillExists(file)) return "skipped";
+    // Manual conversions ask about existing notes before queueing; everything else skips them
+    // (also covers a sync client delivering the PDF and its note together).
+    if (trigger !== "manual" && this.findExistingNotes(file).length > 0) return "skipped";
+
+    const s = this.settings;
+    const resources = resolveResourcesFolder(s.resourcesFolder);
+    const baseName = (f: TFile) => (s.sanitizeFilenames ? sanitizeFilename(f.basename) : f.basename);
+
+    let imagesDir: string | undefined;
+    if (s.extractImages) {
+      imagesDir = uniquePath(resources, `${baseName(file)}-images`, "", this.pathExists());
+      await this.ensureFolder(resources);
+    }
+
+    const progress = new Notice(`Converting ${file.name}… (first run downloads dependencies)`, 0);
+    let result: ConverterResult;
+    try {
+      result = await runConverter({
+        uvPath: await this.plugin.getUvPath(),
+        scriptPath: this.plugin.getScriptPath(),
+        pdfAbsPath: adapter.getFullPath(file.path),
+        imagesDirAbs: imagesDir === undefined ? undefined : adapter.getFullPath(imagesDir),
+        imageLinkPrefix: imagesDir,
+        ocr: s.enableOcr,
+        extraWith: splitList(s.extraUvWith),
+        timeoutMs: s.timeoutSeconds * 1000,
+        signal: this.abort.signal,
+      });
+    } catch (e) {
+      if (e instanceof ConversionError && e.kind === "aborted") return "failed";
+      const message = e instanceof ConversionError ? e.userMessage : e instanceof Error ? e.message : String(e);
+      new Notice(`PDF to Markdown: could not convert ${file.name}: ${message}`, 10_000);
+      console.error(`PDF to Markdown: converting ${file.path} failed: ${message}`, e instanceof ConversionError ? e.stderr : e);
+      return "failed";
+    } finally {
+      progress.hide();
+    }
+    for (const warning of result.meta?.warnings ?? []) console.warn(`PDF to Markdown: ${file.path}: ${warning}`);
+
+    if (!this.stillExists(file)) {
+      new Notice(`PDF to Markdown: ${file.name} was deleted during conversion; no note created.`, 10_000);
+      return "failed";
+    }
+
+    // The PDF may have been renamed while converting, so recompute everything from its current path.
+    const finalBase = baseName(file);
+    const originalParent = parentFolder(file.path);
+    const inResources = isInFolder(file.path, resources);
+    const pdf = await this.filePdf(file, finalBase, resources, inResources);
+
+    const noteFolder = inResources ? normalizeFolder(s.notesFolder) || parentFolder(pdf.path) : originalParent;
+    const notePath = uniquePath(noteFolder, finalBase, "md", this.pathExists());
+    const content = buildNoteContent({
+      frontmatter: buildFrontmatter({
+        pdfPath: pdf.path,
+        pages: result.meta?.page_count,
+        date: formatDate(new Date()),
+        tags: splitList(s.tags),
+      }),
+      bodyLink: this.app.fileManager.generateMarkdownLink(pdf, notePath),
+      body: result.markdown,
+    });
+
+    let note: TFile;
+    try {
+      await this.ensureFolder(noteFolder);
+      note = await this.app.vault.create(notePath, content);
+    } catch (e) {
+      new Notice(`PDF to Markdown: converted ${file.name} but could not create ${notePath}: ${String(e)}`, 10_000);
+      console.error(e);
+      return "failed";
+    }
+
+    if (trigger !== "bulk") new Notice(`Converted → ${note.path}`);
+    if (s.openAfterConvert === "always" || (s.openAfterConvert === "manual" && trigger === "manual")) {
+      await this.app.workspace.getLeaf(false).openFile(note);
+    }
+    return "converted";
+  }
+
+  /** Move or copy the PDF into the resources folder (or just sanitise its name there). Returns the PDF the note links to. */
+  private async filePdf(file: TFile, finalBase: string, resources: string, inResources: boolean): Promise<TFile> {
+    const { fileManager, vault } = this.app;
+    try {
+      if (inResources) {
+        if (finalBase !== file.basename) {
+          await fileManager.renameFile(file, uniquePath(parentFolder(file.path), finalBase, "pdf", this.pathExists()));
+        }
+        return file;
+      }
+      await this.ensureFolder(resources);
+      const target = uniquePath(resources, finalBase, "pdf", this.pathExists());
+      if (!this.settings.keepOriginal) {
+        await fileManager.renameFile(file, target);
+        return file;
+      }
+      const key = pathKey(target);
+      this.ignoreCreate.add(key); // before copying: the create event may fire before copy() resolves
+      window.setTimeout(() => this.ignoreCreate.delete(key), IGNORE_CREATE_MS);
+      return await vault.copy(file, target);
+    } catch (e) {
+      new Notice(`PDF to Markdown: could not file ${file.name} into ${resources || "the vault root"} (${String(e)}); linking it where it is.`, 10_000);
+      console.error(e);
+      return file;
+    }
+  }
+}

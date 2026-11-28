@@ -1,0 +1,10 @@
+{
+  "id": "pdf-to-markdown",
+  "name": "PDF to Markdown",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "Converts PDFs added to your vault into Markdown notes (via uv + PyMuPDF) and files the PDF into a resources folder.",
+  "author": "thegoldenmule",
+  "authorUrl": "https://github.com/thegoldenmule",
+  "isDesktopOnly": true
+}
