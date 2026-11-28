@@ -1,4 +1,4 @@
-import { type App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { type App, type ButtonComponent, Notice, PluginSettingTab, Setting } from "obsidian";
 import { splitList } from "./core/paths.ts";
 import type PdfToMarkdownPlugin from "./main.ts";
 import { checkSetup, detectUvOnThisMachine } from "./uv.ts";
@@ -28,6 +28,8 @@ export interface PdfToMdSettings {
   /** Comma-separated tags for new notes. */
   tags: string;
   timeoutSeconds: number;
+  /** Set once the one-time "Check setup downloads the dependencies" notice has been shown. */
+  setupNoticeShown: boolean;
 }
 
 export const DEFAULT_SETTINGS: PdfToMdSettings = {
@@ -45,9 +47,23 @@ export const DEFAULT_SETTINGS: PdfToMdSettings = {
   openAfterConvert: "manual",
   tags: "",
   timeoutSeconds: 600,
+  setupNoticeShown: false,
 };
 
 const SETUP_TIMEOUT_MS = 600_000;
+
+/**
+ * Approximate download sizes from PyPI, shown before anything is downloaded. Measured for the versions
+ * pdf2md.py's exclude-newer date resolves (2026-11): PyMuPDF and its dependencies are 95–115 MB depending on
+ * platform; the OCR packages are 50–100 MB (opencv-python is the bulk: 26 MB on macOS, 79 MB on Linux).
+ */
+export const BASE_DOWNLOAD_MB = 100;
+export const OCR_DOWNLOAD_MB = 100;
+
+/** Total for the button label; extra packages are of unknown size. */
+function downloadSize(ocr: boolean): number {
+  return BASE_DOWNLOAD_MB + (ocr ? OCR_DOWNLOAD_MB : 0);
+}
 
 export class PdfToMdSettingTab extends PluginSettingTab {
   private readonly plugin: PdfToMarkdownPlugin;
@@ -64,12 +80,18 @@ export class PdfToMdSettingTab extends PluginSettingTab {
 
     containerEl.createEl("p", {
       text:
-        "Conversion runs pdf2md.py, a Python script, as an external process through uv. " +
-        "The first conversion downloads Python packages (PyMuPDF and its dependencies, about 90 MB) " +
-        "from the internet into uv's cache. PDF contents never leave your machine.",
+        "Conversion runs pdf2md.py, a Python script, as an external process through uv, fully offline. " +
+        `It needs PyMuPDF and its dependencies (about ${BASE_DOWNLOAD_MB} MB from PyPI) in uv's cache. Nothing is downloaded ` +
+        "until you click the button under Check setup below. PDF contents never leave your machine.",
     });
 
-    const text = (name: string, desc: string, key: "resourcesFolder" | "notesFolder" | "scriptPath" | "extraUvWith" | "tags", placeholder = "") =>
+    const text = (
+      name: string,
+      desc: string,
+      key: "resourcesFolder" | "notesFolder" | "scriptPath" | "extraUvWith" | "tags",
+      placeholder = "",
+      changed?: () => void,
+    ) =>
       new Setting(containerEl)
         .setName(name)
         .setDesc(desc)
@@ -80,9 +102,15 @@ export class PdfToMdSettingTab extends PluginSettingTab {
             .onChange(async (value) => {
               s[key] = value.trim();
               await this.plugin.saveSettings();
+              changed?.();
             }),
         );
-    const toggle = (name: string, desc: string, key: "autoConvert" | "keepOriginal" | "extractImages" | "enableOcr" | "sanitizeFilenames") =>
+    const toggle = (
+      name: string,
+      desc: string,
+      key: "autoConvert" | "keepOriginal" | "extractImages" | "enableOcr" | "sanitizeFilenames",
+      changed?: (value: boolean) => void,
+    ) =>
       new Setting(containerEl)
         .setName(name)
         .setDesc(desc)
@@ -90,6 +118,7 @@ export class PdfToMdSettingTab extends PluginSettingTab {
           t.setValue(s[key]).onChange(async (value) => {
             s[key] = value;
             await this.plugin.saveSettings();
+            changed?.(value);
           }),
         );
 
@@ -147,8 +176,27 @@ export class PdfToMdSettingTab extends PluginSettingTab {
         }),
       );
     text("Script path", "Leave blank to use the pdf2md.py bundled with the plugin.", "scriptPath", "bundled");
-    toggle("Enable OCR", "Recognise text in scanned PDFs. Installs rapidocr_onnxruntime on first use (larger download).", "enableOcr");
-    text("Extra packages", "Comma-separated packages passed to uv run --with.", "extraUvWith");
+    toggle(
+      "Enable OCR",
+      `Recognise text in scanned PDFs with rapidocr_onnxruntime. It needs up to about ${OCR_DOWNLOAD_MB} MB more from PyPI: click the button under Check setup again after turning this on.`,
+      "enableOcr",
+      (on) => {
+        updateCheckSetting();
+        if (on) {
+          new Notice(
+            `PDF to Markdown: OCR needs up to about ${OCR_DOWNLOAD_MB} MB more from PyPI. Click the button under Check setup to download it; until then conversions stop with "OCR packages aren't installed yet".`,
+            15_000,
+          );
+        }
+      },
+    );
+    text(
+      "Extra packages",
+      "Comma-separated packages passed to uv run --with. Run Check setup again after changing this, so uv can download them.",
+      "extraUvWith",
+      "",
+      () => updateCheckSetting(),
+    );
     new Setting(containerEl)
       .setName("Timeout (seconds)")
       .addText((t) =>
@@ -160,32 +208,55 @@ export class PdfToMdSettingTab extends PluginSettingTab {
           }
         }),
       );
-    const checkSetting = new Setting(containerEl)
-      .setName("Check setup")
-      .setDesc("Runs the converter once, downloading its Python dependencies if needed.")
-      .addButton((b) =>
-        b.setButtonText("Check setup").onClick(async () => {
-          b.setDisabled(true);
-          const notice = new Notice("Preparing Python environment (first run downloads ~90 MB)…", 0);
-          try {
-            const version = await checkSetup({
-              uvPath: await this.plugin.getUvPath(),
-              scriptPath: this.plugin.getScriptPath(),
-              ocr: s.enableOcr,
-              extraWith: splitList(s.extraUvWith),
-              timeoutMs: SETUP_TIMEOUT_MS,
-            });
-            checkSetting.setDesc(`Working: ${version}`);
-            new Notice(`PDF to Markdown is ready: ${version}`);
-          } catch (e) {
-            const message = e instanceof Error ? e.message : String(e);
-            checkSetting.setDesc(`Failed: ${message}`);
-            new Notice(`PDF to Markdown setup failed: ${message}`, 10_000);
-          } finally {
-            notice.hide();
-            b.setDisabled(false);
-          }
-        }),
+
+    // The only place the plugin lets uv download anything. Conversions run uv with --offline.
+    const checkSetting = new Setting(containerEl).setName("Check setup");
+    let checkButton: ButtonComponent | null = null;
+    const setupDesc = (): string => {
+      const extras = splitList(s.extraUvWith);
+      const parts = [`PyMuPDF and its dependencies (about ${BASE_DOWNLOAD_MB} MB)`];
+      if (s.enableOcr) parts.push(`the OCR packages (up to about ${OCR_DOWNLOAD_MB} MB)`);
+      if (extras.length > 0) parts.push(`your extra packages (${extras.join(", ")})`);
+      return (
+        `Runs uv with network access to download ${parts.join(", ")} from PyPI into uv's cache, ` +
+        "plus a Python build if uv has none, then checks that the converter starts. " +
+        "Conversions never download anything, so run this once after installing, and again after turning on OCR, " +
+        "changing extra packages, or updating the plugin or uv."
       );
+    };
+    const updateCheckSetting = () => {
+      checkSetting.setDesc(setupDesc());
+      checkButton?.setButtonText(`Download dependencies (~${downloadSize(s.enableOcr)} MB)`);
+    };
+    checkSetting.addButton((b) => {
+      checkButton = b;
+      b.onClick(async () => {
+        b.setDisabled(true);
+        const notice = new Notice(
+          `PDF to Markdown: uv is downloading any missing dependencies from PyPI (up to about ${downloadSize(s.enableOcr)} MB)…`,
+          0,
+        );
+        try {
+          const version = await checkSetup({
+            uvPath: await this.plugin.getUvPath(),
+            scriptPath: this.plugin.getScriptPath(),
+            ocr: s.enableOcr,
+            extraWith: splitList(s.extraUvWith),
+            timeoutMs: SETUP_TIMEOUT_MS,
+          });
+          checkSetting.setDesc(`Ready: ${version}. Conversions now run offline.`);
+          this.plugin.setupSucceeded();
+          new Notice(`PDF to Markdown is ready: ${version}`);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          checkSetting.setDesc(`Failed: ${message}`);
+          new Notice(`PDF to Markdown setup failed: ${message}`, 10_000);
+        } finally {
+          notice.hide();
+          b.setDisabled(false);
+        }
+      });
+    });
+    updateCheckSetting();
   }
 }

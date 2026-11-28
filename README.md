@@ -11,14 +11,20 @@ The converter is a single Python script, `pdf2md.py`. You can also run it on its
 ## Requirements
 
 - Obsidian **desktop** 1.8.7 or later (macOS, Windows or Linux). The plugin does not run on mobile.
-- **uv**, installed from <https://docs.astral.sh/uv/getting-started/installation/>. uv installs a suitable Python and the converter's dependencies itself, so you don't need to install Python yourself.
+- **uv**, installed from <https://docs.astral.sh/uv/getting-started/installation/>. When you click **Check setup**, uv downloads the converter's dependencies and, if needed, a suitable Python, so you don't need to install Python yourself.
 
 ### What this plugin does on your machine
 
 - **Desktop only.** The plugin uses Node.js APIs to start processes, so it is marked `isDesktopOnly` and does not load on mobile.
 - **Needs uv, which you install yourself.** The plugin never installs or updates uv.
 - **Runs an external process.** Each conversion, and **Check setup**, starts `uv run … pdf2md.py`, which runs Python outside Obsidian's sandbox. The plugin passes arguments as an argv array, never through a shell. When **uv path** is blank, the plugin looks for uv in the usual install folders and, if it is not there, runs your login shell once (`$SHELL -lc "command -v uv"`) to find it.
-- **Network use, by uv only.** The plugin itself makes no network requests. The first conversion, or **Check setup**, makes uv download PyMuPDF and its dependencies (about 90 MB) from the Python Package Index (pypi.org and files.pythonhosted.org) into uv's cache. They are needed because PyMuPDF does the conversion. **Enable OCR** adds `rapidocr_onnxruntime` and its dependencies, and **Extra packages** adds whatever you list. If your computer has no Python 3.11 or later, uv also downloads a Python build from GitHub ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)). `pdf2md.py` sets an `exclude-newer` date, so a release of the plugin always resolves the same package versions; they change only when a new plugin release moves that date. Once the packages are cached, conversions work offline.
+- **Downloads only when you click Check setup.** The plugin itself makes no network requests, and it never lets uv download anything on its own. Conversions (automatic, from the menu, or in bulk) run `uv run --offline --no-python-downloads` with `UV_OFFLINE=1` and `UV_PYTHON_DOWNLOADS=never`, so they only use what is already in uv's cache; if something is missing they stop with "Dependencies aren't installed yet" and leave the PDF alone. The one command that downloads is the button under **Settings → PDF to Markdown → Check setup**: it runs the same `uv run … pdf2md.py --version` without the offline flags, and uv downloads into its cache:
+  - PyMuPDF and its dependencies, about 100 MB (95–115 MB depending on platform), from the Python Package Index (pypi.org and files.pythonhosted.org). They are needed because PyMuPDF does the conversion.
+  - With **Enable OCR** on, `rapidocr_onnxruntime` and its dependencies, up to about 100 MB more (mostly opencv-python).
+  - Whatever you list under **Extra packages**.
+  - If uv finds no Python 3.11 or later on your computer, a Python build from GitHub ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)).
+
+  `pdf2md.py` sets an `exclude-newer` date, so a release of the plugin always resolves the same package versions; they change only when a new plugin release moves that date, and then only after you click **Check setup** again.
 - **Keeps your PDFs local.** PDFs are converted on your machine and are never uploaded. There is no telemetry, and no account is needed.
 - **Files outside your vault.** The plugin runs uv from where you installed it, uv keeps its packages and Python in its own cache folder, and each conversion uses a temporary folder in your system's temp directory, which is deleted afterwards. **Script path**, if you set it, can point to a script anywhere on disk.
 - **Writes `pdf2md.py` into its plugin folder.** The community installer only downloads `main.js` and `manifest.json`, so the script is bundled inside `main.js` (it is the `pdf2md.py` in this repository at the release's tag). On load, the plugin writes it to `<vault>/<config folder>/plugins/pdf-to-markdown/pdf2md.py` if that file is missing or differs from the bundled copy. Nothing is downloaded to do this.
@@ -26,16 +32,21 @@ The converter is a single Python script, `pdf2md.py`. You can also run it on its
 
 ## Install the plugin
 
+Installing takes three steps: install the plugin, enable it, then run **Check setup** once. Until you do the last step, conversions don't work, because the plugin never downloads anything by itself. On first load it shows a notice that says so.
+
+Updating from 0.1.0, which downloaded the dependencies on the first conversion: you don't need to do anything, because they are still in uv's cache. You will see the first-load notice once.
+
 ### From the community directory
 
-Once the plugin is listed, open **Settings → Community plugins → Browse**, search for **PDF to Markdown**, install it and enable it. Then open its settings and click **Check setup**.
+1. Once the plugin is listed, open **Settings → Community plugins → Browse**, search for **PDF to Markdown** and install it.
+2. Enable it.
+3. Open **Settings → PDF to Markdown** and, under **Check setup**, click **Download dependencies**. uv downloads PyMuPDF and its dependencies (about 100 MB) once, and the setting then shows the converter version.
 
 ### From a release (manual)
 
-1. Download `main.js` and `manifest.json` from the latest release.
-2. Copy them to `<your vault>/.obsidian/plugins/pdf-to-markdown/`.
-3. In Obsidian, open **Settings → Community plugins** and enable **PDF to Markdown**.
-4. Open the plugin's settings and click **Check setup**. This downloads the Python dependencies once and shows the converter version.
+1. Download `main.js` and `manifest.json` from the latest release, and copy them to `<your vault>/.obsidian/plugins/pdf-to-markdown/`.
+2. In Obsidian, open **Settings → Community plugins** and enable **PDF to Markdown**.
+3. Open **Settings → PDF to Markdown** and, under **Check setup**, click **Download dependencies**.
 
 ### From source
 
@@ -46,7 +57,7 @@ npm install
 npm run install-plugin -- "/path/to/your vault"
 ```
 
-`install-plugin` builds the plugin and copies `main.js`, `manifest.json` and `pdf2md.py` into `<vault>/.obsidian/plugins/pdf-to-markdown/`. Use `--config-dir` if your vault uses a config folder other than `.obsidian`. It doesn't enable the plugin for you; enable it under **Settings → Community plugins**.
+`install-plugin` builds the plugin and copies `main.js`, `manifest.json` and `pdf2md.py` into `<vault>/.obsidian/plugins/pdf-to-markdown/`. Use `--config-dir` if your vault uses a config folder other than `.obsidian`. It doesn't enable the plugin for you; enable it under **Settings → Community plugins**, then run **Check setup**.
 
 ## Using it
 
@@ -91,10 +102,10 @@ The `Source:` line uses your vault's link format (wikilink or Markdown, shortest
 | Extract images | off | Save images to `<resources>/<name>-images/` and embed them in the note as `![[…]]`. |
 | uv path | blank (autodetect) | Path to `uv`. Leave blank to look in `/opt/homebrew/bin`, `~/.local/bin`, `/usr/local/bin`, `~/.cargo/bin`, `/usr/bin` (on Windows, `%USERPROFILE%\.local\bin` and `%USERPROFILE%\.cargo\bin`), and then ask your login shell. **Detect** shows what was found. |
 | Script path | blank (bundled) | Use a different `pdf2md.py`. |
-| Enable OCR | off | Recognise text in scanned PDFs by adding `--with rapidocr_onnxruntime`. This is a larger download, and conversion is slower. |
-| Extra packages | blank | Comma-separated packages passed to `uv run --with`. |
+| Enable OCR | off | Recognise text in scanned PDFs by adding `--with rapidocr_onnxruntime`. It needs up to about 100 MB more, so run **Check setup** again after turning it on. Conversion is slower. |
+| Extra packages | blank | Comma-separated packages passed to `uv run --with`. Run **Check setup** again after changing this. |
 | Timeout (seconds) | 600 | Stop a conversion that takes longer than this. |
-| Check setup | | Runs `pdf2md.py --version` through uv, which installs the dependencies if needed. |
+| Check setup | | **Download dependencies (~100 MB)**, or ~200 MB with OCR: runs `uv run … pdf2md.py --version` with network access, so uv downloads PyMuPDF, the OCR and extra packages you have turned on and, if needed, Python into its cache, then shows the converter version. The only action that downloads anything. Run it once after installing, and again after turning on OCR, changing extra packages, or updating the plugin or uv. |
 
 ## How it behaves
 
@@ -108,6 +119,7 @@ The `Source:` line uses your vault's link format (wikilink or Markdown, shortest
 - **Name collisions.** Existing files are never overwritten. The plugin picks `Name 1.pdf`, `Name 2.pdf`, …. Names that differ only in case or Unicode normalisation count as the same name, as they do on macOS and Windows.
 - **Already converted.** A PDF counts as converted when some note's `source` property links to it. Automatic and bulk conversion skip converted PDFs. Converting one from the menu asks whether to open the existing note or convert again.
 - **Failures leave the PDF untouched.** If conversion fails, the PDF stays where it is and no note is created. A notice explains why, and the converter's full output goes to the developer console (Ctrl/Cmd+Shift+I).
+- **Before Check setup.** Conversions fail with "Dependencies aren't installed yet" and change nothing. Automatic conversion shows that notice at most once per session, so dropping ten PDFs doesn't show ten notices. Converting several PDFs stops at the first one and shows a single summary. The notice has an **Open settings** button that opens the plugin's settings.
 - **Partly scanned PDFs** convert normally. Pages with no text layer are listed as a warning in the console.
 - **Sync.** If a sync service delivers the PDF and its note together, the existing-note check usually prevents a duplicate. If the note arrives after the PDF has been converted on this device, you may end up with two notes. To avoid this, turn off automatic conversion on all but one device.
 
@@ -156,18 +168,21 @@ Only Markdown goes to stdout. Messages go to stderr, and a fatal error is a sing
 ## Troubleshooting
 
 - **"uv not found — set path in settings".** Obsidian started from the Dock or Start menu doesn't see your shell's `PATH`. Run `which uv` (or `where uv` on Windows) in a terminal and paste the result into **uv path**.
-- **"uv failed to run the converter: …".** uv itself failed, usually because the network was unavailable during the first download or a package couldn't be resolved. Click **Check setup** to retry and see the error.
+- **"Dependencies aren't installed yet. Open Settings → PDF to Markdown → Check setup."** Conversions run offline and uv's cache doesn't have PyMuPDF (or the version this plugin release needs). Click **Download dependencies** under **Check setup**. This also happens after you update uv, change **Script path**, or clear uv's cache (`uv cache clean`).
+- **"OCR packages aren't installed yet" / "Extra packages aren't installed yet".** You turned on **Enable OCR** or changed **Extra packages** after running Check setup. Run it again. If an extra package doesn't exist, Check setup shows uv's error.
+- **"uv has no Python 3.11 or later to run the converter yet".** Run **Check setup**; uv downloads a Python build. If you'd rather use your own, install Python 3.11 or later.
+- **"uv failed to run the converter: …".** uv itself failed for another reason. Click **Check setup** to see the error; if that works, look for the converter's output in the developer console.
+- **Check setup fails.** It needs the network. Check that pypi.org and files.pythonhosted.org are reachable, or that uv's proxy settings (`HTTPS_PROXY`, `UV_INDEX_URL`) are right.
 - **"no text layer, likely scanned; enable OCR in settings".** The PDF is an image of text. Turn on **Enable OCR** and convert it again from the file menu.
 - **"PDF is password-protected".** The plugin doesn't ask for passwords. Run the script with `--password`, or remove the password first.
 - **"timed out after 600 s".** Raise **Timeout**. Very large PDFs and OCR take longer.
-- **The first conversion is slow.** It is downloading dependencies. Run **Check setup** once beforehand.
 - **Anything else.** Open the developer console (Ctrl/Cmd+Shift+I) and look for `PDF to Markdown` messages, which include the converter's stderr. Turn on **Verbose** in the console's log levels to see diagnostic messages too.
 
 ## Licensing
 
 This repository is MIT-licensed (see [LICENSE](LICENSE)).
 
-PyMuPDF and pymupdf4llm are licensed under **AGPL-3.0**, or under a commercial licence from Artifex. They are not included in this repository or in the plugin. uv downloads them from PyPI onto your machine when the script first runs, and the script runs them as a separate process. If you redistribute PyMuPDF, or build a service on it, check that its licence terms fit your use.
+PyMuPDF and pymupdf4llm are licensed under **AGPL-3.0**, or under a commercial licence from Artifex. They are not included in this repository or in the plugin. uv downloads them from PyPI onto your machine when you click **Check setup** (or, for the standalone script, when it first runs), and the script runs them as a separate process. If you redistribute PyMuPDF, or build a service on it, check that its licence terms fit your use.
 
 ## Development
 
@@ -177,7 +192,7 @@ npm run dev          # esbuild watch build → main.js (an empty placeholder scr
 npm run build        # typecheck + production build; fails if pdf2md.py is missing
 npm run typecheck
 npm test             # node --test on test/*.test.ts (Node 22.18+ runs TypeScript directly)
-PDF2MD_E2E=1 npm test   # also runs the real script through uv
+PDF2MD_E2E=1 npm test   # also runs the real script through uv, offline (needs a warm uv cache: run `uv run pdf2md.py --version` once)
 npm run test:py      # pytest suite for pdf2md.py
 npm run lint         # ESLint with eslint-plugin-obsidianmd, the rules the community directory's review runs
 ```

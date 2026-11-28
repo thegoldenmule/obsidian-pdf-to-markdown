@@ -62,7 +62,7 @@ test("success: reads markdown and meta, passes the contract argv and env, cleans
   const rec = await readRecord();
   const tmp = await recordedTempDir();
   assert.deepEqual(rec.args, [
-    "run", "--quiet", "--no-progress", "--with", "rapidocr_onnxruntime", "--script", "/plugin/pdf2md.py",
+    "run", "--quiet", "--no-progress", "--offline", "--no-python-downloads", "--with", "rapidocr_onnxruntime", "--script", "/plugin/pdf2md.py",
     "/vault/My File [x] #1.pdf", "-o", path.join(tmp, "out.md"), "--meta-out", path.join(tmp, "meta.json"),
     "--no-frontmatter", "--images-dir", "/vault/Resources/X-images", "--image-link-prefix", "Resources/X-images",
     "--image-link-style", "wikilink",
@@ -72,6 +72,8 @@ test("success: reads markdown and meta, passes the contract argv and env, cleans
   assert.equal(rec.env.PATH.split(path.delimiter)[0], path.dirname(FAKE_UV));
   assert.equal(rec.env.PYMUPDF_MESSAGE, "fd:2");
   assert.equal(rec.env.NO_COLOR, "1");
+  assert.equal(rec.env.UV_OFFLINE, "1");
+  assert.equal(rec.env.UV_PYTHON_DOWNLOADS, "never");
   await assertGone(tmp);
 });
 
@@ -88,6 +90,7 @@ for (const [mode, kind, code] of [
   ["exit5", "no_text", 5],
   ["crash", "internal", 1],
   ["uvfail", "uv", 2],
+  ["notsetup", "not_set_up", 1],
   ["nooutput", "output", 0],
 ] as const) {
   test(`${mode} → ConversionError(${kind})`, async () => {

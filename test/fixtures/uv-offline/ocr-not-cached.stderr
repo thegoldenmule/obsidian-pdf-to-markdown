@@ -1,0 +1,6 @@
+  × No solution found when resolving `--with` dependencies:
+  ╰─▶ Because rapidocr-onnxruntime was not found in the cache and you require
+      rapidocr-onnxruntime, we can conclude that your requirements are
+      unsatisfiable.
+
+hint: Packages were unavailable because the network was disabled. When the network is disabled, registry packages may only be read from the cache.

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Stands in for `uv run … --script pdf2md.py …` in converter tests.
-// FAKE_UV_MODE: ok (default) | nometa | nooutput | exit3 | exit4 | exit5 | crash | uvfail | sleep | version
+// FAKE_UV_MODE: ok (default) | nometa | nooutput | exit3 | exit4 | exit5 | crash | uvfail | notsetup | sleep | version
 // FAKE_UV_RECORD: if set, argv/cwd/selected env are written there as JSON.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_UV_MODE ?? "ok";
@@ -12,10 +12,14 @@ const opt = (name) => {
 };
 
 if (process.env.FAKE_UV_RECORD) {
-  const { PATH, PYMUPDF_MESSAGE, PYTHONUTF8, PYTHONIOENCODING, NO_COLOR } = process.env;
+  const { PATH, PYMUPDF_MESSAGE, PYTHONUTF8, PYTHONIOENCODING, NO_COLOR, UV_OFFLINE, UV_PYTHON_DOWNLOADS } = process.env;
   writeFileSync(
     process.env.FAKE_UV_RECORD,
-    JSON.stringify({ args, cwd: process.cwd(), env: { PATH, PYMUPDF_MESSAGE, PYTHONUTF8, PYTHONIOENCODING, NO_COLOR } }),
+    JSON.stringify({
+      args,
+      cwd: process.cwd(),
+      env: { PATH, PYMUPDF_MESSAGE, PYTHONUTF8, PYTHONIOENCODING, NO_COLOR, UV_OFFLINE, UV_PYTHON_DOWNLOADS },
+    }),
   );
 }
 
@@ -41,6 +45,11 @@ switch (mode) {
   case "uvfail":
     process.stderr.write("error: Failed to download `pymupdf`\n  Caused by: network unreachable\n");
     process.exit(2);
+    break;
+  case "notsetup":
+    // What real uv prints for `uv run --offline` with an empty cache (test/fixtures/uv-offline/empty-cache.stderr).
+    process.stderr.write(readFileSync(new URL("./uv-offline/empty-cache.stderr", import.meta.url), "utf8"));
+    process.exit(1);
     break;
   case "sleep":
     setTimeout(() => process.exit(0), 30_000);

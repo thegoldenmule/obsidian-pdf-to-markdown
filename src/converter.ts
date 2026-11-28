@@ -1,4 +1,4 @@
-// Runs pdf2md.py through uv in a temp directory. No obsidian import, so it is node-testable.
+// Runs pdf2md.py through uv, offline, in a temp directory. No obsidian import, so it is node-testable.
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -119,8 +119,9 @@ export function runProcess(file: string, args: string[], o: ProcessOptions): Pro
   });
 }
 
-export function converterEnv(uvPath: string): Record<string, string | undefined> {
-  return buildConverterEnv(process.env, path.dirname(uvPath), path.delimiter);
+/** offline: true for conversions (never download), false only for Check setup. */
+export function converterEnv(uvPath: string, offline: boolean): Record<string, string | undefined> {
+  return buildConverterEnv(process.env, path.dirname(uvPath), path.delimiter, offline);
 }
 
 export async function runConverter(o: ConverterOptions): Promise<ConverterResult> {
@@ -140,7 +141,7 @@ export async function runConverter(o: ConverterOptions): Promise<ConverterResult
     });
     const r = await runProcess(o.uvPath, args, {
       cwd: dir,
-      env: converterEnv(o.uvPath),
+      env: converterEnv(o.uvPath, true),
       timeoutMs: o.timeoutMs,
       signal: o.signal,
     });

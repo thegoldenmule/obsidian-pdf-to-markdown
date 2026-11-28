@@ -20,7 +20,8 @@ import type PdfToMarkdownPlugin from "./main.ts";
 
 /** auto: vault create event; manual: single-file command/menu; bulk: multi-select or "convert all". */
 export type Trigger = "auto" | "manual" | "bulk";
-export type Outcome = "converted" | "skipped" | "failed";
+/** needs_setup: uv's cache lacks the dependencies (the user hasn't run Check setup); the PDF is untouched. */
+export type Outcome = "converted" | "skipped" | "failed" | "needs_setup";
 
 const IGNORE_CREATE_MS = 10_000;
 /** How long to wait for a dropped PDF's embed to appear in an editor or the metadata cache. */
@@ -49,6 +50,8 @@ export class Pipeline {
   private readonly inFlight = new Set<TFile>();
   /** Path keys of PDFs we are copying ourselves (keep-original mode); their create events are ignored. */
   private readonly ignoreCreate = new Set<string>();
+  /** The user message of the last "not set up" failure, for bulk conversion's summary. */
+  setupProblem: string | null = null;
 
   constructor(plugin: PdfToMarkdownPlugin) {
     this.plugin = plugin;
@@ -244,7 +247,7 @@ export class Pipeline {
       await this.ensureFolder(resources);
     }
 
-    const progress = new Notice(`Converting ${file.name}… (first run downloads dependencies)`, 0);
+    const progress = new Notice(`Converting ${file.name}…`, 0);
     let result: ConverterResult;
     try {
       result = await runConverter({
@@ -260,6 +263,16 @@ export class Pipeline {
       });
     } catch (e) {
       if (e instanceof ConversionError && e.kind === "aborted") return "failed";
+      if (e instanceof ConversionError && e.kind === "not_set_up") {
+        // Conversions run uv offline; it found the dependencies missing from its cache. Leave the PDF alone.
+        console.warn(`PDF to Markdown: ${file.path} not converted: ${e.userMessage}`, e.stderr);
+        this.setupProblem = e.userMessage;
+        // Bulk conversion stops and reports once; automatic conversion reports once per session.
+        if (trigger !== "bulk") {
+          this.plugin.showSetupNotice(`PDF to Markdown could not convert ${file.name}. ${e.userMessage}`, { oncePerSession: trigger === "auto" });
+        }
+        return "needs_setup";
+      }
       const message = e instanceof ConversionError ? e.userMessage : e instanceof Error ? e.message : String(e);
       new Notice(`PDF to Markdown: could not convert ${file.name}: ${message}`, 10_000);
       console.error(`PDF to Markdown: converting ${file.path} failed: ${message}`, e instanceof ConversionError ? e.stderr : e);

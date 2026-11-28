@@ -94,11 +94,15 @@ export interface CheckSetupOptions {
   timeoutMs: number;
 }
 
-/** Runs `pdf2md.py --version` through uv, which also installs the Python dependencies. Resolves with the version line. */
+/**
+ * Runs `pdf2md.py --version` through uv with network access, so uv downloads PyMuPDF, the OCR and extra
+ * packages and, if needed, Python into its cache. The only place the plugin lets uv download anything; it runs
+ * only when the user clicks Check setup. Resolves with the version line.
+ */
 export async function checkSetup(o: CheckSetupOptions): Promise<string> {
   const r = await runProcess(o.uvPath, buildVersionArgs(o), {
     cwd: os.tmpdir(),
-    env: converterEnv(o.uvPath),
+    env: converterEnv(o.uvPath, false),
     timeoutMs: o.timeoutMs,
   });
   if (r.spawnError) throw new Error(r.spawnError);

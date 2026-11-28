@@ -52,7 +52,12 @@ jobs:
       - name: Python tests
         run: uv run --with pytest --with "pymupdf>=2.2,<3" python -m pytest tests -q
 
-      - name: End-to-end test (real uv and pdf2md.py)
+      # The plugin runs conversions with `uv run --offline`, so download the dependencies first, the way
+      # Check setup does. The e2e test also checks that an empty cache fails with not_set_up.
+      - name: Set up the converter (what Check setup runs)
+        run: uv run --quiet --no-progress --script pdf2md.py --version
+
+      - name: End-to-end test (real uv and pdf2md.py, offline)
         run: |
           npm ci
           PDF2MD_E2E=1 node --test test/e2e.test.ts

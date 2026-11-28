@@ -1,6 +1,7 @@
-// Runs the real pdf2md.py through the real uv. Opt in with PDF2MD_E2E=1 (first run downloads ~90 MB).
+// Runs the real pdf2md.py through the real uv. Opt in with PDF2MD_E2E=1. Conversions run offline, so uv's cache
+// must already hold the dependencies (`npm run test:py` or the plugin's Check setup puts them there).
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -51,6 +52,29 @@ test("real uv + pdf2md.py", { skip: process.env.PDF2MD_E2E !== "1", timeout: 900
       (e: unknown) => e instanceof ConversionError && e.kind === "unreadable",
     );
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("real uv with an empty cache: not_set_up, nothing downloaded", { skip: process.env.PDF2MD_E2E !== "1", timeout: 120_000 }, async () => {
+  const uvPath = await detectUvOnThisMachine();
+  assert.ok(uvPath, "uv not found");
+  const dir = await mkdtemp(path.join(tmpdir(), "pdf2md-e2e-empty-"));
+  const saved = process.env.UV_CACHE_DIR;
+  process.env.UV_CACHE_DIR = path.join(dir, "cache");
+  try {
+    const pdf = path.join(dir, "doc.pdf");
+    await writeFile(pdf, makePdf(["Hello"]), "latin1");
+    await assert.rejects(
+      runConverter({ uvPath, scriptPath: SCRIPT, pdfAbsPath: pdf, ocr: false, extraWith: [], timeoutMs: 60_000 }),
+      (e: unknown) => e instanceof ConversionError && e.kind === "not_set_up" && /Check setup/.test(e.userMessage),
+    );
+    // Offline uv may create the cache directory, but must not have downloaded any wheels into it.
+    const entries = await readdir(process.env.UV_CACHE_DIR).catch(() => []);
+    assert.ok(!entries.some((name) => name.startsWith("archive") || name.startsWith("wheels")), entries.join(", "));
+  } finally {
+    if (saved === undefined) delete process.env.UV_CACHE_DIR;
+    else process.env.UV_CACHE_DIR = saved;
     await rm(dir, { recursive: true, force: true });
   }
 });

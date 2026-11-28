@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { detectUv, resolveUv, uvCandidates } from "../src/uv.ts";
+import { fileURLToPath } from "node:url";
+import { checkSetup, detectUv, resolveUv, uvCandidates } from "../src/uv.ts";
+
+const FAKE_UV = fileURLToPath(new URL("./fixtures/fake-uv.mjs", import.meta.url));
 
 test("uvCandidates order on macOS/Linux", () => {
   assert.deepEqual(uvCandidates("/Users/me", "darwin"), [
@@ -42,4 +48,24 @@ test("resolveUv prefers the setting, then detection", async () => {
   assert.equal(await resolveUv("", async () => "/detected/uv"), "/detected/uv");
   await assert.rejects(resolveUv("", async () => null), /uv not found/);
   assert.match(await resolveUv("~/bin/uv", async () => null), /^\/.+\/bin\/uv$/);
+});
+
+test("checkSetup runs uv online with the conversion's --with packages", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdf2md-setup-test-"));
+  const record = path.join(dir, "record.json");
+  process.env.FAKE_UV_RECORD = record;
+  delete process.env.FAKE_UV_MODE;
+  try {
+    const version = await checkSetup({ uvPath: FAKE_UV, scriptPath: "/p/pdf2md.py", ocr: true, extraWith: ["foo"], timeoutMs: 10_000 });
+    assert.equal(version, "pdf2md 0.1.0 (pymupdf 2.2.0)");
+    const rec = JSON.parse(await readFile(record, "utf8")) as { args: string[]; env: Record<string, string | undefined> };
+    assert.deepEqual(rec.args, [
+      "run", "--quiet", "--no-progress", "--with", "rapidocr_onnxruntime", "--with", "foo", "--script", "/p/pdf2md.py", "--version",
+    ]);
+    assert.equal(rec.env.UV_OFFLINE, undefined);
+    assert.equal(rec.env.UV_PYTHON_DOWNLOADS, undefined);
+  } finally {
+    delete process.env.FAKE_UV_RECORD;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
