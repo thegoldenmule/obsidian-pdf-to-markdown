@@ -1,7 +1,7 @@
 // Runs the real pdf2md.py through the real uv. Opt in with PDF2MD_E2E=1. Conversions run offline, so uv's cache
 // must already hold the dependencies (`npm run test:py` or the plugin's Check setup puts them there).
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, constants, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -11,6 +11,26 @@ import { detectUvOnThisMachine } from "../src/uv.ts";
 import { NodeTempFiles } from "./helpers/node-temp.ts";
 
 const SCRIPT = fileURLToPath(new URL("../pdf2md.py", import.meta.url));
+
+/**
+ * The uv to test with: where the plugin looks, else the first uv on PATH. The plugin itself doesn't search PATH
+ * (users set uv path instead), but CI's setup-uv installs uv into a tool cache folder that is only on PATH.
+ */
+async function findUv(): Promise<string | null> {
+  const detected = await detectUvOnThisMachine();
+  if (detected) return detected;
+  const name = process.platform === "win32" ? "uv.exe" : "uv";
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter((d) => d !== "")) {
+    const candidate = path.join(dir, name);
+    try {
+      await access(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // not in this folder
+    }
+  }
+  return null;
+}
 
 /** A minimal one-page PDF with the given lines of Helvetica text (ASCII only). */
 function makePdf(lines: string[]): string {
@@ -36,7 +56,7 @@ function makePdf(lines: string[]): string {
 }
 
 test("real uv + pdf2md.py", { skip: process.env.PDF2MD_E2E !== "1", timeout: 900_000 }, async () => {
-  const uvPath = await detectUvOnThisMachine();
+  const uvPath = await findUv();
   assert.ok(uvPath, "uv not found");
   const dir = await mkdtemp(path.join(tmpdir(), "pdf2md-e2e-"));
   try {
@@ -58,7 +78,7 @@ test("real uv + pdf2md.py", { skip: process.env.PDF2MD_E2E !== "1", timeout: 900
 });
 
 test("real uv with an empty cache: not_set_up, nothing downloaded", { skip: process.env.PDF2MD_E2E !== "1", timeout: 120_000 }, async () => {
-  const uvPath = await detectUvOnThisMachine();
+  const uvPath = await findUv();
   assert.ok(uvPath, "uv not found");
   const dir = await mkdtemp(path.join(tmpdir(), "pdf2md-e2e-empty-"));
   const saved = process.env.UV_CACHE_DIR;

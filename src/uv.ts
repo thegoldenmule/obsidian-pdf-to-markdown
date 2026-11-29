@@ -44,10 +44,17 @@ export async function detectUv(deps: DetectDeps): Promise<string | null> {
   return null;
 }
 
-/** Runs `file --version` (execFile, no shell) with a short timeout. */
+/**
+ * Runs `file --version` (execFile, no shell) with a short timeout. The answer comes within the timeout (plus a
+ * grace second) even when the process can't be killed promptly, for example while the OS is still vetting the
+ * binary before it runs: then the candidate counts as not working and is killed in the background.
+ */
 export async function runsAsUv(file: string): Promise<boolean> {
-  const r = await runProcess(file, ["--version"], { cwd: uvWorkingDir(), timeoutMs: PROBE_TIMEOUT_MS });
-  return r.spawnError === null && r.code === 0;
+  const deadline = AbortSignal.timeout(PROBE_TIMEOUT_MS + 1000);
+  const expired = new Promise<null>((resolve) => deadline.addEventListener("abort", () => resolve(null), { once: true }));
+  const probe = runProcess(file, ["--version"], { cwd: uvWorkingDir(), timeoutMs: PROBE_TIMEOUT_MS, signal: deadline });
+  const r = await Promise.race([probe, expired]);
+  return r !== null && r.spawnError === null && r.code === 0 && !r.timedOut && !r.aborted;
 }
 
 export function detectUvOnThisMachine(): Promise<string | null> {
