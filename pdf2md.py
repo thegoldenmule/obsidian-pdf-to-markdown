@@ -533,9 +533,38 @@ def _meta_str(doc, key: str) -> str | None:
     return v or None
 
 
+def _patch_rapidocr_onnx() -> None:
+    """Make pymupdf4llm's rapidocr_onnxruntime backend survive images without text.
+
+    RapidOCR returns None instead of an empty list when it finds no text, and the backend iterates the result
+    unchecked, so any OCRed page region without text crashed the whole conversion with
+    "TypeError: 'NoneType' object is not iterable". The `rapidocr` backend already handles this.
+    """
+    try:
+        from pymupdf4llm.ocr import rapidocr_api
+        from pymupdf4llm.ocr import rapidocr_onnx_backend as backend
+    except Exception:
+        return  # no OCR engine, or a pymupdf4llm layout this patch doesn't know: leave it alone
+    original = getattr(backend, "full_ocr", None)
+    if original is None or getattr(original, "_pdf2md_safe", False):
+        return
+
+    def full_ocr(img):
+        results, _times = backend.init_engine()(img)
+        return [(box, text, float(score)) for box, text, score in (results or [])]
+
+    full_ocr._pdf2md_safe = True
+    backend.full_ocr = full_ocr
+    if getattr(rapidocr_api, "full_ocr", None) is original:
+        rapidocr_api.full_ocr = full_ocr
+
+
 def _to_markdown(path, password, *, page_list, ocr_mode, force_ocr, images, image_format, dpi, strip_hf, no_text=()):
     """Run pymupdf4llm once. Returns (markdown, ocr_happened)."""
     import pymupdf4llm
+
+    if ocr_mode != "off" and ocr_available():
+        _patch_rapidocr_onnx()
 
     doc = _open_document(path, password)
     try:

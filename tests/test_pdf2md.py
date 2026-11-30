@@ -669,3 +669,42 @@ def test_script_is_executable_with_pep723_header():
     assert '# requires-python = ">=3.11"' in text
     if sys.platform != "win32":
         assert os.access(SCRIPT, os.X_OK)
+
+
+def test_rapidocr_onnx_patch_tolerates_no_text(monkeypatch):
+    """RapidOCR returns None for an image without text; the patched backend must return [] instead of crashing."""
+    import types
+
+    calls = []
+
+    class Engine:
+        def __call__(self, img):
+            calls.append(img)
+            return (None, [0.1]) if img == "blank" else ([[[[0, 0]] * 4, "hi", "0.9"]], [0.1])
+
+    def broken_full_ocr(img):
+        results, _ = Engine()(img)
+        return [(b, t, float(s)) for b, t, s in results]
+
+    engine = Engine()
+    backend = types.ModuleType("pymupdf4llm.ocr.rapidocr_onnx_backend")
+    backend.init_engine = lambda: engine
+    backend.full_ocr = broken_full_ocr
+    api = types.ModuleType("pymupdf4llm.ocr.rapidocr_api")
+    api.full_ocr = broken_full_ocr
+    ocr_pkg = types.ModuleType("pymupdf4llm.ocr")
+    ocr_pkg.rapidocr_api = api
+    ocr_pkg.rapidocr_onnx_backend = backend
+    monkeypatch.setitem(sys.modules, "pymupdf4llm.ocr", ocr_pkg)
+    monkeypatch.setitem(sys.modules, "pymupdf4llm.ocr.rapidocr_api", api)
+    monkeypatch.setitem(sys.modules, "pymupdf4llm.ocr.rapidocr_onnx_backend", backend)
+
+    with pytest.raises(TypeError):
+        broken_full_ocr("blank")
+    pdf2md._patch_rapidocr_onnx()
+    assert api.full_ocr is backend.full_ocr
+    assert api.full_ocr("blank") == []
+    assert api.full_ocr("text") == [([[0, 0]] * 4, "hi", 0.9)]
+    patched = api.full_ocr
+    pdf2md._patch_rapidocr_onnx()  # idempotent
+    assert api.full_ocr is patched
