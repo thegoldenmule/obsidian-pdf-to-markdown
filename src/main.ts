@@ -193,7 +193,7 @@ export default class PdfToMarkdownPlugin extends Plugin {
   }
 
   /** The "Convert all PDFs without a note…" command: the only place the plugin lists the vault's files. */
-  private async convertAll(): Promise<void> {
+  async convertAll(): Promise<void> {
     if (!this.pipeline) return;
     const pdfs = this.pipeline.unconvertedPdfs();
     if (pdfs.length === 0) {

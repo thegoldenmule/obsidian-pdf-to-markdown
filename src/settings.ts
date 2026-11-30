@@ -282,6 +282,24 @@ export class PdfToMdSettingTab extends PluginSettingTab {
           },
         ],
       },
+      {
+        heading: "Existing PDFs",
+        items: [
+          {
+            name: "Convert existing PDFs",
+            desc:
+              "Convert every PDF in the vault that doesn't have a note yet, one at a time, the same way new PDFs are converted. " +
+              "Excluded folders are skipped. You confirm the count before anything changes. Also available as the command " +
+              "\"Convert all PDFs without a note…\".",
+            aliases: ["Convert all PDFs", "Bulk convert"],
+            render: (setting) => {
+              setting.addButton((b) =>
+                b.setButtonText("Convert existing PDFs…").onClick(() => void this.plugin.convertAll()),
+              );
+            },
+          },
+        ],
+      },
     ];
   }
 
