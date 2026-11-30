@@ -1,6 +1,6 @@
 {
   "name": "obsidian-pdf-to-markdown",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Obsidian plugin that converts PDFs in your vault to Markdown notes locally with PyMuPDF, run through uv, and files the originals in a resources folder.",
   "main": "main.js",
   "type": "module",
